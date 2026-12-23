@@ -2,10 +2,12 @@ import type { AgentAdapter } from "../adapter.js";
 import { AGENT_IDS, type AgentId } from "../config.js";
 import { claudeAdapter } from "./claude.js";
 import { codexAdapter } from "./codex.js";
+import { opencodeAdapter } from "./opencode.js";
 
 export const ADAPTERS: Partial<Record<AgentId, AgentAdapter>> = {
   claude: claudeAdapter,
   codex: codexAdapter,
+  opencode: opencodeAdapter,
 };
 
 export function adapterFor(id: string): AgentAdapter {
@@ -16,4 +18,4 @@ export function adapterFor(id: string): AgentAdapter {
   return adapter;
 }
 
-export { claudeAdapter, codexAdapter };
+export { claudeAdapter, codexAdapter, opencodeAdapter };

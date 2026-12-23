@@ -22,4 +22,10 @@ export {
   traceHome,
 } from "./trace.js";
 export { type RedactionOptions, REDACTED, redact } from "./redact.js";
-export { ADAPTERS, adapterFor, claudeAdapter, codexAdapter } from "./adapters/index.js";
+export {
+  ADAPTERS,
+  adapterFor,
+  claudeAdapter,
+  codexAdapter,
+  opencodeAdapter,
+} from "./adapters/index.js";
