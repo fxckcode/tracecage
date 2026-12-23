@@ -1,0 +1,13 @@
+{
+  "name": "@tracecage/cli",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "tracecage": "./src/index.ts"
+  },
+  "dependencies": {
+    "@tracecage/core": "*",
+    "commander": "^12.1.0"
+  }
+}
