@@ -356,13 +356,21 @@ export class TraceStore {
     return stmt;
   }
 
+  /**
+   * runs.updated_at is strictly increasing: evaluated inside each write statement as
+   * MAX(now, max(updated_at)+1), so writers in separate processes can't stamp the same
+   * tick and get skipped by the `updated_at > cursor` poll in getChangesSince.
+   */
+  private static readonly NEXT_UPDATED_AT =
+    "MAX(?, COALESCE((SELECT MAX(updated_at) FROM runs), 0) + 1)";
+
   createRun(input: CreateRunInput): Run {
     const now = Date.now();
     const id = crypto.randomUUID();
     this.stmt(
       `INSERT INTO runs (id, batch_id, agent, agent_version, scenario_name, prompt, status,
            started_at, updated_at, workspace_src)
-         VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ${TraceStore.NEXT_UPDATED_AT}, ?)`,
     ).run(
       id,
       input.batchId ?? null,
@@ -389,7 +397,8 @@ export class TraceStore {
     if (!existing) throw new Error(`Run not found: ${id}`);
     this.stmt(
       `UPDATE runs SET status = ?, exit_code = ?, error_class = ?, error_message = ?,
-           agent_version = ?, finished_at = ?, updated_at = ? WHERE id = ?`,
+           agent_version = ?, finished_at = ?, updated_at = ${TraceStore.NEXT_UPDATED_AT}
+         WHERE id = ?`,
     ).run(
       status,
       input.exitCode ?? null,
@@ -553,34 +562,35 @@ export class TraceStore {
   }
 
   getChangesSince(cursor: ChangeCursor): Changes {
+    const limit = 1000;
     const runs = (
-      this.stmt("SELECT * FROM runs WHERE updated_at > ?").all(cursor.runsUpdatedAt) as Record<
-        string,
-        unknown
-      >[]
+      this.stmt("SELECT * FROM runs WHERE updated_at > ? ORDER BY updated_at, id LIMIT ?").all(
+        cursor.runsUpdatedAt,
+        limit,
+      ) as Record<string, unknown>[]
     ).map(toRun);
     const invocations = (
-      this.stmt("SELECT * FROM mcp_invocations WHERE id > ?").all(cursor.invocationId) as Record<
-        string,
-        unknown
-      >[]
+      this.stmt("SELECT * FROM mcp_invocations WHERE id > ? ORDER BY id LIMIT ?").all(
+        cursor.invocationId,
+        limit,
+      ) as Record<string, unknown>[]
     ).map(toInvocation);
     const events = (
-      this.stmt("SELECT * FROM run_events WHERE id > ?").all(cursor.eventId) as Record<
-        string,
-        unknown
-      >[]
+      this.stmt("SELECT * FROM run_events WHERE id > ? ORDER BY id LIMIT ?").all(
+        cursor.eventId,
+        limit,
+      ) as Record<string, unknown>[]
     ).map(toEvent);
-    return {
-      runs,
-      invocations,
-      events,
-      cursor: {
-        runsUpdatedAt: Math.max(cursor.runsUpdatedAt, ...runs.map((r) => r.updatedAt)),
-        invocationId: Math.max(cursor.invocationId, ...invocations.map((i) => i.id)),
-        eventId: Math.max(cursor.eventId, ...events.map((e) => e.id)),
-      },
+    const next: ChangeCursor = {
+      runsUpdatedAt: cursor.runsUpdatedAt,
+      invocationId: cursor.invocationId,
+      eventId: cursor.eventId,
     };
+    for (const r of runs) next.runsUpdatedAt = Math.max(next.runsUpdatedAt, r.updatedAt);
+    if (invocations.length > 0)
+      next.invocationId = invocations[invocations.length - 1]?.id ?? next.invocationId;
+    if (events.length > 0) next.eventId = events[events.length - 1]?.id ?? next.eventId;
+    return { runs, invocations, events, cursor: next };
   }
 
   close(): void {

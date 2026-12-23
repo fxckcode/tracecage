@@ -352,6 +352,37 @@ describe("getChangesSince", () => {
     expect(changes.invocations).toHaveLength(1);
     expect(changes.invocations[0]?.id).toBe(changes.cursor.invocationId);
   });
+
+  test("runs finished in the same tick are all returned across polls", () => {
+    const store = open({ dbPath: ":memory:" });
+    const r1 = store.createRun(RUN_INPUT);
+    const r2 = store.createRun(RUN_INPUT);
+
+    let cursor = store.getChangesSince({
+      runsUpdatedAt: 0,
+      invocationId: 0,
+      eventId: 0,
+    }).cursor;
+
+    const realNow = Date.now;
+    const fixed = realNow();
+    Date.now = () => fixed;
+    try {
+      store.finishRun(r1.id, { status: "success" });
+      store.finishRun(r2.id, { status: "error", errorClass: "tool" });
+    } finally {
+      Date.now = realNow;
+    }
+
+    const first = store.getChangesSince(cursor);
+    expect(first.runs).toHaveLength(2);
+    const seen = new Set(first.runs.map((r) => r.id));
+    cursor = first.cursor;
+    const second = store.getChangesSince(cursor);
+    for (const r of second.runs) seen.add(r.id);
+    expect(seen).toEqual(new Set([r1.id, r2.id]));
+    expect(second.runs).toHaveLength(0);
+  });
 });
 
 describe("concurrent writers", () => {
