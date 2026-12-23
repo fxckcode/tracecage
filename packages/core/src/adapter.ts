@@ -32,6 +32,12 @@ export interface AgentAdapter {
   image: string;
   /** Named volume holding the agent's auth/session state across runs. */
   authVolume: string;
+  /** In-container directory the auth volume is mounted at. */
+  authMountPath: string;
+  /** Directory under `docker/` that builds {@link AgentAdapter.image}. */
+  dockerfile: string;
+  /** Paths removed before each run because the auth volume would otherwise keep them. */
+  cleanPaths?: string[];
   /** Agent-specific config files to write into the container before a run. */
   configFiles(ctx: AdapterContext): GeneratedFile[];
   /** In-container path where `skills` are mounted, if the agent supports them. */
@@ -39,7 +45,7 @@ export interface AgentAdapter {
   /** In-container path where `plugins` are mounted, if the agent supports them. */
   pluginsMountPath?: string;
   /** Command that runs the agent non-interactively with the given prompt. */
-  runCommand(prompt: string): string[];
+  runCommand(prompt: string, ctx: AdapterContext): string[];
   /** Command that performs the agent's interactive auth flow. */
   authCommand(): string[];
 }

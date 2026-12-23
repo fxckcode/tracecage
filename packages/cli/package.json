@@ -8,6 +8,7 @@
   },
   "dependencies": {
     "@tracecage/core": "workspace:*",
+    "@tracecage/gateway": "workspace:*",
     "commander": "^12.1.0"
   }
 }
