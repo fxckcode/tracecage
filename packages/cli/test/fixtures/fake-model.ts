@@ -58,3 +58,28 @@ export function anthropicModel(tools: string[]) {
     ]);
   });
 }
+
+/** OpenAI Responses API, as used by Codex. */
+export function responsesModel(tools: { namespace: string; name: string }[]) {
+  return serve(async (request) => {
+    if (!new URL(request.url).pathname.endsWith("/responses")) return Response.json({});
+    const body = (await request.json()) as { input: { type?: string }[]; tools?: unknown };
+    const done = body.input.filter((item) => item.type === "function_call_output").length;
+    const next = tools[done];
+    const item = next
+      ? {
+          type: "function_call",
+          call_id: `call_${done}`,
+          ...next,
+          arguments: JSON.stringify({ text: "hello" }),
+        }
+      : { type: "message", role: "assistant", content: [{ type: "output_text", text: "done" }] };
+    const id = `resp_${done}`;
+    const usage = { input_tokens: 1, output_tokens: 1, total_tokens: 2 };
+    return sse([
+      ["response.created", { type: "response.created", response: { id } }],
+      ["response.output_item.done", { type: "response.output_item.done", item }],
+      ["response.completed", { type: "response.completed", response: { id, usage } }],
+    ]);
+  });
+}
