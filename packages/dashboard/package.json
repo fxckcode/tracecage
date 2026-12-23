@@ -5,5 +5,12 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts"
+  },
+  "scripts": {
+    "seed": "bun scripts/seed.ts"
+  },
+  "dependencies": {
+    "@tracecage/core": "workspace:*",
+    "hono": "4.13.27"
   }
 }
