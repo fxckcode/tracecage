@@ -43,6 +43,23 @@ describe("tracecage init", () => {
   });
 });
 
+describe("tracecage run --agents", () => {
+  test("rejects unknown and out-of-scenario agents", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "tracecage-"));
+    try {
+      await run(["init", "--path", dir]);
+      const configPath = join(dir, "tracecage.yaml");
+
+      expect(await run(["run", "--config", configPath, "--agents", "bogus"])).toBe(1);
+      expect(await run(["run", "--config", configPath, "--agents", "agy"])).toBe(1);
+      expect(await run(["run", "--config", configPath, "--agents", "claude"])).toBe(2);
+      expect(await run(["run", "--config", configPath, "--agents", "claude,codex"])).toBe(2);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("tracecage --help", () => {
   test("lists all six subcommands", () => {
     const program = createProgram();

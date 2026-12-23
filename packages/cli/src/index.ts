@@ -35,7 +35,7 @@ export function createProgram(): Command {
     .description("Authenticate an agent inside its isolated Docker volume")
     .argument("<agent>", `agent id (${AGENT_IDS.join("|")})`)
     .action((agent: string) => {
-      console.error(`tracecage auth ${agent}: not implemented yet (see issues #10, #11)`);
+      console.error(`tracecage auth ${agent}: not implemented yet (see issues #5, #6, #10, #11)`);
       process.exitCode = NOT_IMPLEMENTED;
     });
 
@@ -47,7 +47,21 @@ export function createProgram(): Command {
     .action((options: { config: string; agents?: string }) => {
       try {
         const config = loadConfig(options.config);
-        const agents = options.agents ? options.agents.split(",") : config.agents;
+        const agents = options.agents
+          ? options.agents.split(",").map((a) => a.trim())
+          : config.agents;
+        for (const agent of agents) {
+          if (!AGENT_IDS.includes(agent as (typeof AGENT_IDS)[number])) {
+            throw new ConfigError(
+              `Unknown agent "${agent}" in --agents (expected one of: ${AGENT_IDS.join(", ")})`,
+            );
+          }
+          if (!config.agents.includes(agent as (typeof AGENT_IDS)[number])) {
+            throw new ConfigError(
+              `Agent "${agent}" is not in this scenario's agents (${config.agents.join(", ")})`,
+            );
+          }
+        }
         console.log(
           `Scenario "${config.name}": agents=${agents.join(",")} workspace=${config.workspace}`,
         );
@@ -76,7 +90,7 @@ export function createProgram(): Command {
     .description("Inspect post-run workspace changes for a run")
     .argument("<run-id>", "id of a recorded run")
     .action((runId: string) => {
-      console.error(`tracecage diff ${runId}: not implemented yet (see issue #8)`);
+      console.error(`tracecage diff ${runId}: not implemented yet (see issue #3)`);
       process.exitCode = NOT_IMPLEMENTED;
     });
 

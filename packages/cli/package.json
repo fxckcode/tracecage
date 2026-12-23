@@ -7,7 +7,7 @@
     "tracecage": "./src/index.ts"
   },
   "dependencies": {
-    "@tracecage/core": "*",
+    "@tracecage/core": "workspace:*",
     "commander": "^12.1.0"
   }
 }

@@ -4,11 +4,6 @@
   "workspaces": {
     "": {
       "name": "tracecage",
-      "dependencies": {
-        "commander": "^12.1.0",
-        "yaml": "^2.6.0",
-        "zod": "^3.23.8",
-      },
       "devDependencies": {
         "@biomejs/biome": "1.9.4",
         "bun-types": "^1.5.0",
@@ -22,7 +17,7 @@
         "tracecage": "./src/index.ts",
       },
       "dependencies": {
-        "@tracecage/core": "*",
+        "@tracecage/core": "workspace:*",
         "commander": "^12.1.0",
       },
     },
