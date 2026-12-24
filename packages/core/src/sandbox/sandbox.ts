@@ -32,6 +32,8 @@ export interface SandboxSpec {
   cleanPaths?: string[];
   timeoutSeconds: number;
   network?: string;
+  /** Resolve `host.docker.internal`, so the sandbox can reach a server running on the host. */
+  hostAccess?: boolean;
   /** Restrict egress to these `host[:port]` entries. Takes precedence over `network`. */
   allowedHosts?: string[];
   /** OCI runtime override, e.g. a microVM runtime. */
@@ -78,6 +80,8 @@ export function createArgs(spec: SandboxSpec, name: string, workVolume: string):
     ...HARDENING,
     ...(spec.network ? ["--network", spec.network] : []),
     ...(spec.runtime ? ["--runtime", spec.runtime] : []),
+    // Docker Desktop resolves the name already; Linux engines need the mapping.
+    ...(spec.hostAccess ? ["--add-host", "host.docker.internal:host-gateway"] : []),
     ...mount(workVolume, WORKSPACE_DIR),
     ...(spec.auth ? mount(spec.auth.volume, spec.auth.path) : []),
     ...Object.entries(spec.env ?? {}).flatMap(([key, value]) => ["-e", `${key}=${value}`]),
