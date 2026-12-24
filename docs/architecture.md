@@ -19,7 +19,7 @@ local SQLite trace store that the dashboard reads live.
 
 ```mermaid
 flowchart LR
-    CLI["tracecage run"] --> Sandbox["Docker sandbox"]
+    CLI["tracecage run"] --> Agent
     subgraph Sandbox["Docker sandbox (agent container)"]
         Agent["Agent CLI<br/>non-interactive, --cap-drop ALL"]
         Agent --> GW["Gateway bundle<br/>stdio wrapper / HTTP proxy"]
