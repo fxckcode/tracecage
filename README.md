@@ -22,8 +22,8 @@ same scenario against several agents at once and compare them side by side.
 
 ```mermaid
 flowchart LR
-    CLI["tracecage CLI"] --> SB["Docker sandbox"]
-    subgraph SB[" "]
+    CLI["tracecage CLI"] --> A
+    subgraph SB["Docker sandbox"]
         A["agent container<br/>ephemeral workspace copy<br/>isolated auth volume"]
         A --> GW["MCP gateway<br/>stdio wrapper / HTTP proxy"]
     end
