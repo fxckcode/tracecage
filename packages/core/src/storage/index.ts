@@ -72,6 +72,15 @@ export interface WorkspaceDiff {
   createdAt: number;
 }
 
+export interface BatchInfo {
+  batchId: string;
+  scenarioName: string;
+  startedAt: number;
+  agents: string[];
+  runCount: number;
+  statusCounts: { success: number; error: number; no_mcp_called: number; running: number };
+}
+
 export interface RunSummary {
   invocationCount: number;
   errorCount: number;
@@ -557,6 +566,38 @@ export class TraceStore {
   getDiff(runId: string): WorkspaceDiff | null {
     const row = this.stmt("SELECT * FROM workspace_diffs WHERE run_id = ?").get(runId);
     return row ? toDiff(row as Record<string, unknown>) : null;
+  }
+
+  /** Batches (runs sharing a non-null batch_id), newest first. */
+  listBatches(options: { limit?: number } = {}): BatchInfo[] {
+    const rows = this.stmt(
+      `SELECT batch_id, scenario_name, MIN(started_at) AS started_at,
+              GROUP_CONCAT(agent) AS agents, COUNT(*) AS run_count,
+              SUM(status = 'success') AS success,
+              SUM(status = 'error') AS error,
+              SUM(status = 'no_mcp_called') AS no_mcp_called,
+              SUM(status = 'running') AS running
+         FROM runs WHERE batch_id IS NOT NULL
+         GROUP BY batch_id ORDER BY started_at DESC LIMIT ?`,
+    ).all(options.limit ?? 50) as Record<string, unknown>[];
+    return rows.map((row) => ({
+      batchId: row.batch_id as string,
+      scenarioName: row.scenario_name as string,
+      startedAt: row.started_at as number,
+      agents: String(row.agents).split(","),
+      runCount: row.run_count as number,
+      statusCounts: {
+        success: row.success as number,
+        error: row.error as number,
+        no_mcp_called: row.no_mcp_called as number,
+        running: row.running as number,
+      },
+    }));
+  }
+
+  /** All runs belonging to one batch, newest first. */
+  getBatch(batchId: string): Run[] {
+    return this.listRuns({ batchId });
   }
 
   getRunSummary(runId: string): RunSummary {

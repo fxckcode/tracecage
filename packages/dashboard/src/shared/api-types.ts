@@ -1,4 +1,5 @@
 import type {
+  BatchInfo,
   ChangeCursor,
   Run,
   RunEvent,
@@ -31,6 +32,28 @@ export interface RunEventsResponse {
 
 export interface DiffResponse {
   diff: StoredWorkspaceDiff | null;
+}
+
+export interface BatchesResponse {
+  batches: BatchInfo[];
+}
+
+export interface DiffCounts {
+  filesAdded: number;
+  filesModified: number;
+  filesDeleted: number;
+}
+
+export interface BatchEntry {
+  run: Run;
+  summary: RunSummary;
+  diff: DiffCounts | null;
+}
+
+export interface BatchResponse {
+  batchId: string;
+  scenarioName: string;
+  entries: BatchEntry[];
 }
 
 export interface ErrorResponse {

@@ -21,6 +21,7 @@ import {
   exportOtlp,
   openTraceStore,
   redact,
+  resolveBundleMounts,
   runAuth,
   runSandbox,
   traceHome,
@@ -56,6 +57,10 @@ export async function authAgent(adapter: AgentAdapter, docker: Docker = dockerCl
 export interface RunOptions {
   /** Directory relative skill and plugin paths are resolved against. */
   configDir: string;
+  /** Groups this run with sibling agent runs launched together. */
+  batchId?: string;
+  /** Called once the run is recorded, so a caller can reuse it if the run later throws. */
+  onRun?: (run: RunRecord) => void;
   sink?: TraceSink;
   docker?: Docker;
   signal?: AbortSignal;
@@ -73,6 +78,11 @@ export interface RunOutcome {
   invocations: McpInvocation[];
   diff: WorkspaceDiff;
   runDir: string;
+}
+
+/** File run-artifacts + SQLite, the same sinks `tracecage dashboard` reads. */
+export function defaultTraceSink(): TraceSink {
+  return new CompositeTraceSink([new FileTraceSink(), new SqliteTraceSink(openTraceStore())]);
 }
 
 /**
@@ -130,9 +140,7 @@ export async function runAgent(
   options: RunOptions,
 ): Promise<RunOutcome> {
   const docker = options.docker ?? dockerCli;
-  const sink =
-    options.sink ??
-    new CompositeTraceSink([new FileTraceSink(), new SqliteTraceSink(openTraceStore())]);
+  const sink = options.sink ?? defaultTraceSink();
   const redaction = { ...config.redaction, disabled: options.unredacted };
   const warn = options.onWarning ?? ((message: string) => console.warn(`warning: ${message}`));
   const { mode, allow } = config.network;
@@ -143,29 +151,14 @@ export async function runAgent(
   );
   const ctx = { config, gatewayEndpoints: plan.endpoints, workspaceDir: WORKSPACE_DIR };
 
-  const extras = (kind: "skills" | "plugins", mountPath?: string) => {
-    if (config[kind].length && !mountPath) {
-      throw new Error(`${adapter.displayName} does not support ${kind}`);
-    }
-    return config[kind].map(({ name, path }) => {
-      const from = resolve(options.configDir, path);
-      if (!existsSync(from)) throw new Error(`${kind} "${name}": path not found: ${from}`);
-      if (!/^[\w.-]+$/.test(name) || name.startsWith(".")) {
-        throw new Error(`${kind} name must be a plain directory name: ${name}`);
-      }
-      return { from, to: `${mountPath}/${name}` };
-    });
-  };
-  const copies = [
-    ...extras("skills", adapter.skillsMountPath),
-    ...extras("plugins", adapter.pluginsMountPath),
-  ];
+  const copies = resolveBundleMounts(config, adapter, options.configDir);
 
   await ensureImage(adapter, docker);
   const bundle = await buildGatewayBundle();
   const outputDir = mkdtempSync(join(tmpdir(), "tracecage-out-"));
   const run: RunRecord = {
     id: `${adapter.id}-${Date.now().toString(36)}-${randomBytes(3).toString("hex")}`,
+    batchId: options.batchId,
     agent: adapter.id,
     scenarioName: config.name,
     prompt: String(redact(config.prompt, redaction)),
@@ -174,6 +167,7 @@ export async function runAgent(
     workspaceSrc: config.workspace,
   };
   sink.saveRun(run);
+  options.onRun?.(run);
 
   const configured = config.mcp_servers.flatMap((server) =>
     Object.values((server.transport === "stdio" ? server.env : server.headers) ?? {}),
@@ -242,6 +236,7 @@ export async function runAgent(
     };
   } catch (error) {
     run.status = "error";
+    run.errorMessage = String(redact(error instanceof Error ? error.message : error, redaction));
     persistInvocations();
     throw error;
   } finally {

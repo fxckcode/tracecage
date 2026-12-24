@@ -111,6 +111,18 @@ export function RunsList({ live }: { live: UiState }) {
             <tr key={run.id}>
               <td>
                 <a href={`#/runs/${encodeURIComponent(run.id)}`}>{run.agent}</a>
+                {run.batchId && (
+                  <>
+                    {" "}
+                    <a
+                      href={`#/batches/${encodeURIComponent(run.batchId)}`}
+                      className="batch-link"
+                      title="batch comparison"
+                    >
+                      ⧉
+                    </a>
+                  </>
+                )}
               </td>
               <td>{run.scenarioName}</td>
               <td>
