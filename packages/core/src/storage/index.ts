@@ -476,8 +476,17 @@ export class TraceStore {
       input.errorMessage ?? null,
       Date.now(),
     ).lastInsertRowid;
+    // Bump the run's change cursor so getChangesSince emits run.updated with a fresh summary.
+    this.touchRun(input.runId);
     return toInvocation(
       this.stmt("SELECT * FROM mcp_invocations WHERE id = ?").get(id) as Record<string, unknown>,
+    );
+  }
+
+  private touchRun(runId: string): void {
+    this.stmt(`UPDATE runs SET updated_at = ${TraceStore.NEXT_UPDATED_AT} WHERE id = ?`).run(
+      Date.now(),
+      runId,
     );
   }
 
@@ -498,6 +507,7 @@ export class TraceStore {
       input.data === undefined ? null : JSON.stringify(input.data),
       Date.now(),
     ).lastInsertRowid;
+    this.touchRun(input.runId);
     return toEvent(
       this.stmt("SELECT * FROM run_events WHERE id = ?").get(id) as Record<string, unknown>,
     );
