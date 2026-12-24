@@ -1,0 +1,80 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  release:
+    if: ${{ github.ref == 'refs/heads/main' && vars.RELEASE_AUTOMATION_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      created: ${{ steps.release.outputs.release_created }}
+      tag: ${{ steps.release.outputs.tag_name }}
+    steps:
+      - id: release
+        uses: googleapis/release-please-action@v4
+        with:
+          config-file: .github/release-please-config.json
+          manifest-file: .github/release-please-manifest.json
+
+  images:
+    needs: release
+    if: ${{ needs.release.outputs.created == 'true' && vars.RELEASE_IMAGES_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release.outputs.tag }}
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push images
+        env:
+          TAG: ${{ needs.release.outputs.tag }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          owner="${OWNER,,}"
+          docker build -t tracecage/base -f docker/base/Dockerfile .
+          for agent in claude codex opencode agy; do
+            image="ghcr.io/$owner/tracecage-$agent:$TAG"
+            docker build -t "$image" -f "docker/$agent/Dockerfile" .
+            docker push "$image"
+          done
+
+  npm:
+    needs: release
+    if: ${{ needs.release.outputs.created == 'true' && vars.RELEASE_NPM_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release.outputs.tag }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Validate publishable package
+        env:
+          TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          node -e 'const p=require("./packages/cli/package.json"); if (p.private || p.version !== process.env.TAG.slice(1) || Object.values(p.dependencies || {}).some(v => v.startsWith("workspace:"))) { throw new Error("CLI is private, version differs from tag, or workspace dependencies are not publishable"); }'
+      - name: Publish to npm using trusted publishing
+        run: npm publish --access public
+        working-directory: packages/cli
