@@ -1,41 +1,46 @@
 # TraceCage branding
 
-All assets are hand-written SVG in `docs/assets/` — no font files required; they render
-with the system monospace/sans stack.
+![TraceCage](assets/wordmark.svg)
 
-## Palette
+The open C frames a trace between two square endpoints. Keep the opening and
+the endpoints visible. Use the layered cage illustration only on the
+[banner](assets/banner.svg) and [social card](assets/social.png).
 
-The palette is the dashboard's dark theme (`packages/dashboard/src/ui/styles.css`).
+## Choose a surface
 
-| Token | Hex | Use |
+| Background | Horizontal logo | Mark only |
 | --- | --- | --- |
-| `--bg` | `#0d1117` | Page/banner background |
-| `--bg-alt` | `#161b22` | Raised surfaces (chips, cards) |
-| `--border` | `#30363d` | Hairlines, grid lines, muted outlines |
-| `--fg` | `#e6edf3` | Primary text |
-| `--muted` | `#8b949e` | Secondary text |
-| `--blue` | `#58a6ff` | Accent — cage bars, links, "running" state |
-| `--green` | `#3fb950` | Success, the dot inside the cage mark |
-| `--red` | `#f85149` | Errors |
-| `--amber` | `#d29922` | Warnings, "no MCP called" |
+| Paper or light | [Ink](assets/logo-ink.svg) | [Ink](assets/mark-ink.svg) |
+| Ink or dark | [Signal](assets/logo-signal.svg) | [Signal](assets/mark-signal.svg) |
+| Dark, single color | [Paper](assets/logo-paper.svg) | [Paper](assets/mark-paper.svg) |
 
-## The mark
+For unknown backgrounds, use the [wordmark with ink backing](assets/wordmark.svg).
+Use the [avatar](assets/avatar.png) for circular crops and the dashboard's
+[favicon](../packages/dashboard/public/favicon.svg) at tab sizes.
+The SVG lettering is outlined and needs no external fonts.
 
-Four vertical bars inside a rounded square (the "cage"), with a green dot — the traced
-call — held inside. `wordmark.svg` pairs it with the `TraceCage` wordmark: `Trace` in
-`--fg`, `Cage` in `--blue`, monospace.
+## Dashboard palette
 
-## Files
-
-| File | Size | Use |
+| Color | Hex | Use |
 | --- | --- | --- |
-| `assets/wordmark.svg` | 460×112 | Logo lockup with dark backing — safe on any background |
-| `assets/banner.svg` | 1280×320 | README / social header |
-| `assets/badge.svg` | 196×28 | Shields-style "tested with TraceCage" badge |
+| Ink | `#121212` | Background, text on signal |
+| Surface | `#1B1B1B` | Cards and controls |
+| Paper | `#E4E4E2` | Primary text |
+| Signal | `#B5C286` | Trace, active navigation, focus and success |
+| Mist | `#9C9C9C` | Secondary text on dark surfaces |
+| Rule | `#343434` | Decorative dividers |
+| Warning | `#CDAE74` | No call or reconnecting |
+| Error | `#CF8779` | Failures |
 
-## Usage
+The palette is deliberately muted: neutral charcoal surfaces and one sage accent.
 
-- Keep the dark backing on `wordmark.svg` — `--fg` text is invisible on light surfaces.
-- Don't recolor the cage dot: `--green` means "a clean traced call"; it's the brand cue.
-- Badge embeds in READMEs as
-  `[![tested with TraceCage](https://raw.githubusercontent.com/fxckcode/tracecage/main/docs/assets/badge.svg)](https://github.com/fxckcode/tracecage)`.
+Never use signal text on paper. Pair state colors with labels.
+The local dashboard loads its assets locally, without a font or image CDN.
+
+## Badge
+
+Use the badge only for projects tested with TraceCage:
+
+```md
+[![tested with TraceCage](https://raw.githubusercontent.com/fxckcode/tracecage/main/docs/assets/badge.svg)](https://github.com/fxckcode/tracecage)
+```
