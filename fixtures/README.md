@@ -53,3 +53,43 @@ point HTTP transports at the URL printed by `http-server.ts`.
 The contributor walkthrough for adding an agent adapter — interface fields, Dockerfile
 and auth-volume conventions, gateway config injection, skills/plugins mounts, and the
 shared contract test suite — lives in [`docs/adapters.md`](../docs/adapters.md).
+
+## Three trace outcomes
+
+From the repository root, after installing dependencies and authenticating your
+chosen agent as described in the main README, run one scenario at a time:
+
+```bash
+bun run tracecage run --config fixtures/outcomes/called.yaml --agents claude
+bun run tracecage run --config fixtures/outcomes/tool-error.yaml --agents claude
+bun run tracecage run --config fixtures/outcomes/no-call.yaml --agents claude
+bun run tracecage dashboard
+```
+
+Each uses the workspace's dependency-free `ref-stdio` reference server. In the
+run detail, inspect the gateway calls and workspace diff:
+
+- **Called:** expect `tools/call` for `echo` with status `ok`, and a change to
+  `src/hello.txt` in the disposable workspace copy. The host file is unchanged.
+- **Tool error:** expect `tools/call` for `fail_tool` with status `error` and
+  error class `tool`. A handled tool error does not necessarily fail the run.
+- **No observed call:** discovery such as `initialize` and `tools/list` may be
+  recorded without any `tools/call`; the run is `no_mcp_called` if the agent
+  exits successfully. This says nothing about activity outside this gateway.
+
+These prompts guide a real model, which may choose different actions or ignore
+an instruction; the expected evidence is not guaranteed. The following
+credential-free integration tests use a scripted agent instead, with no model
+or external service. Docker and a local TraceCage base image are required:
+
+```bash
+# Pick a unique tag; build locally if the base image does not already exist.
+docker build -t tracecage-outcomes-example:local docker/base
+TRACECAGE_DOCKER_TESTS=1 TRACECAGE_FIXTURE_IMAGE=tracecage-outcomes-example:local \
+  bun test packages/cli/test/outcomes.test.ts
+# Remove only the image tag you created for this test when finished.
+docker image rm tracecage-outcomes-example:local
+```
+
+The scripted tests exercise the real sandbox, reference server, gateway, and
+SQLite trace sink, including the workspace diff and the unchanged host copy.
