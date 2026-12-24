@@ -263,12 +263,25 @@ interface Migration {
   sql: string;
 }
 
+const CANONICAL_HISTORY_INDEXES = `
+  CREATE INDEX IF NOT EXISTS idx_runs_started_at ON runs (started_at DESC, id DESC, agent, status);
+  CREATE INDEX IF NOT EXISTS idx_runs_agent_started ON runs (agent, started_at DESC, id DESC);
+  CREATE INDEX IF NOT EXISTS idx_runs_status_started ON runs (status, started_at DESC, id DESC);
+  CREATE INDEX IF NOT EXISTS idx_mcp_invocations_created ON mcp_invocations (created_at DESC, id DESC);
+  CREATE INDEX IF NOT EXISTS idx_mcp_invocations_method_created ON mcp_invocations (method, created_at DESC, id DESC, status);
+  CREATE INDEX IF NOT EXISTS idx_mcp_invocations_server_method_created ON mcp_invocations (server_name, method, created_at DESC, id DESC);
+  CREATE INDEX IF NOT EXISTS idx_mcp_invocations_run_stats ON mcp_invocations (run_id, method, server_name, tool_name, status, latency_ms);
+  CREATE INDEX IF NOT EXISTS idx_mcp_invocations_server_method_status ON mcp_invocations (server_name, method, status);
+  CREATE INDEX IF NOT EXISTS idx_mcp_invocations_method_tool_latency ON mcp_invocations (method, server_name, tool_name, latency_ms, status);
+  CREATE INDEX IF NOT EXISTS idx_mcp_invocations_method_latency ON mcp_invocations (method, latency_ms, status);
+`;
+
 const MIGRATIONS: Migration[] = [
   {
     version: 1,
     name: "init",
     sql: `
-      CREATE TABLE runs (
+      CREATE TABLE IF NOT EXISTS runs (
         id TEXT PRIMARY KEY,
         batch_id TEXT,
         agent TEXT NOT NULL,
@@ -284,13 +297,13 @@ const MIGRATIONS: Migration[] = [
         exit_code INTEGER,
         workspace_src TEXT NOT NULL
       );
-      CREATE INDEX idx_runs_batch_id ON runs (batch_id);
-      CREATE INDEX idx_runs_status ON runs (status);
-      CREATE INDEX idx_runs_agent ON runs (agent);
-      CREATE INDEX idx_runs_scenario_name ON runs (scenario_name);
-      CREATE INDEX idx_runs_updated_at ON runs (updated_at);
+      CREATE INDEX IF NOT EXISTS idx_runs_batch_id ON runs (batch_id);
+      CREATE INDEX IF NOT EXISTS idx_runs_status ON runs (status);
+      CREATE INDEX IF NOT EXISTS idx_runs_agent ON runs (agent);
+      CREATE INDEX IF NOT EXISTS idx_runs_scenario_name ON runs (scenario_name);
+      CREATE INDEX IF NOT EXISTS idx_runs_updated_at ON runs (updated_at);
 
-      CREATE TABLE mcp_invocations (
+      CREATE TABLE IF NOT EXISTS mcp_invocations (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
         server_name TEXT NOT NULL,
@@ -305,9 +318,9 @@ const MIGRATIONS: Migration[] = [
         error_message TEXT,
         created_at INTEGER NOT NULL
       );
-      CREATE INDEX idx_mcp_invocations_run ON mcp_invocations (run_id, created_at);
+      CREATE INDEX IF NOT EXISTS idx_mcp_invocations_run ON mcp_invocations (run_id, created_at);
 
-      CREATE TABLE run_events (
+      CREATE TABLE IF NOT EXISTS run_events (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
         type TEXT NOT NULL,
@@ -315,9 +328,9 @@ const MIGRATIONS: Migration[] = [
         data_json TEXT,
         created_at INTEGER NOT NULL
       );
-      CREATE INDEX idx_run_events_run ON run_events (run_id, id);
+      CREATE INDEX IF NOT EXISTS idx_run_events_run ON run_events (run_id, id);
 
-      CREATE TABLE workspace_diffs (
+      CREATE TABLE IF NOT EXISTS workspace_diffs (
         run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
         files_added INTEGER NOT NULL,
         files_modified INTEGER NOT NULL,
@@ -331,17 +344,20 @@ const MIGRATIONS: Migration[] = [
   {
     version: 2,
     name: "pagination_and_stats_indexes",
+    sql: CANONICAL_HISTORY_INDEXES,
+  },
+  {
+    version: 3,
+    name: "converge_v2_indexes",
+    // Databases already at user_version 2 from either feat/44-pagination or feat/44-paginate-runs
+    // (PR #53) may hold different index names or a narrower idx_runs_started_at definition.
+    // Drop the divergent indexes and ensure the canonical index set exists identically everywhere.
     sql: `
-      CREATE INDEX idx_runs_started_at ON runs (started_at DESC, id DESC, agent, status);
-      CREATE INDEX idx_runs_agent_started ON runs (agent, started_at DESC, id DESC);
-      CREATE INDEX idx_runs_status_started ON runs (status, started_at DESC, id DESC);
-      CREATE INDEX idx_mcp_invocations_created ON mcp_invocations (created_at DESC, id DESC);
-      CREATE INDEX idx_mcp_invocations_method_created ON mcp_invocations (method, created_at DESC, id DESC, status);
-      CREATE INDEX idx_mcp_invocations_server_method_created ON mcp_invocations (server_name, method, created_at DESC, id DESC);
-      CREATE INDEX idx_mcp_invocations_run_stats ON mcp_invocations (run_id, method, server_name, tool_name, status, latency_ms);
-      CREATE INDEX idx_mcp_invocations_server_method_status ON mcp_invocations (server_name, method, status);
-      CREATE INDEX idx_mcp_invocations_method_tool_latency ON mcp_invocations (method, server_name, tool_name, latency_ms, status);
-      CREATE INDEX idx_mcp_invocations_method_latency ON mcp_invocations (method, latency_ms, status);
+      DROP INDEX IF EXISTS idx_runs_started_at;
+      DROP INDEX IF EXISTS idx_mcp_invocations_created_at;
+      DROP INDEX IF EXISTS idx_mcp_invocations_method;
+      DROP INDEX IF EXISTS idx_mcp_invocations_stats;
+      ${CANONICAL_HISTORY_INDEXES}
     `,
   },
 ];
@@ -551,6 +567,27 @@ export class TraceStore {
     return row ? toRun(row as Record<string, unknown>) : null;
   }
 
+  /**
+   * SQLite's LIKE ignores case for ASCII only. Non-ASCII searches are matched here instead,
+   * at the cost of reading every run's three searchable columns.
+   */
+  private searchRunIds(text: string): string[] {
+    const needle = text.toLowerCase();
+    const rows = this.stmt("SELECT id, scenario_name, agent FROM runs").all() as {
+      id: string;
+      scenario_name: string;
+      agent: string;
+    }[];
+    return rows
+      .filter(
+        (row) =>
+          row.id.toLowerCase().includes(needle) ||
+          row.scenario_name.toLowerCase().includes(needle) ||
+          row.agent.toLowerCase().includes(needle),
+      )
+      .map((row) => row.id);
+  }
+
   private runsWhere(options: ListRunsOptions): { clause: string; params: (string | number)[] } {
     const where: string[] = [];
     const params: (string | number)[] = [];
@@ -572,7 +609,11 @@ export class TraceStore {
       params.push(options.batchId);
     }
     const search = options.search?.trim();
-    if (search) {
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: the whole ASCII range
+    if (search && !/^[\x00-\x7f]*$/.test(search)) {
+      where.push("id IN (SELECT value FROM json_each(?))");
+      params.push(JSON.stringify(this.searchRunIds(search)));
+    } else if (search) {
       const fields = ["id", "scenario_name", "agent"];
       where.push(`(${fields.map((f) => `${f} LIKE ? ESCAPE '\\'`).join(" OR ")})`);
       const pattern = escapeLike(search);
@@ -1189,6 +1230,15 @@ export class TraceStore {
   private closed = false;
 }
 
+function readUserVersion(db: Database): number {
+  const query = db.query("PRAGMA user_version");
+  try {
+    return (query.get() as { user_version: number }).user_version;
+  } finally {
+    query.finalize();
+  }
+}
+
 /** Open (or create) the trace store, applying pragmas and pending migrations. */
 export function openTraceStore(options: OpenTraceStoreOptions = {}): TraceStore {
   let dbPath = options.dbPath;
@@ -1201,21 +1251,31 @@ export function openTraceStore(options: OpenTraceStoreOptions = {}): TraceStore 
   }
 
   const db = new Database(dbPath);
-  if (dbPath !== ":memory:") {
-    db.run("PRAGMA journal_mode = WAL");
-  }
-  db.run("PRAGMA busy_timeout = 5000");
-  db.run("PRAGMA foreign_keys = ON");
+  try {
+    // Configure busy_timeout before WAL or DDL so concurrent openers wait instead of failing.
+    db.run("PRAGMA busy_timeout = 5000");
+    if (dbPath !== ":memory:") {
+      db.run("PRAGMA journal_mode = WAL");
+    }
+    db.run("PRAGMA foreign_keys = ON");
 
-  const versionQuery = db.query("PRAGMA user_version");
-  const currentVersion = (versionQuery.get() as { user_version: number }).user_version;
-  versionQuery.finalize();
-  for (const migration of MIGRATIONS) {
-    if (migration.version <= currentVersion) continue;
-    db.transaction(() => {
-      db.run(migration.sql);
-      db.run(`PRAGMA user_version = ${migration.version}`);
-    })();
+    const latestVersion = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;
+    if (readUserVersion(db) < latestVersion) {
+      // Acquire the write lock up front (BEGIN IMMEDIATE) and re-read user_version inside the
+      // transaction so concurrent openers never race on schema migrations.
+      const migrate = db.transaction(() => {
+        const currentVersion = readUserVersion(db);
+        for (const migration of MIGRATIONS) {
+          if (migration.version <= currentVersion) continue;
+          db.run(migration.sql);
+          db.run(`PRAGMA user_version = ${migration.version}`);
+        }
+      });
+      migrate.immediate();
+    }
+  } catch (err) {
+    db.close();
+    throw err;
   }
 
   return new TraceStore(db, options.redactor ?? defaultRedactor);

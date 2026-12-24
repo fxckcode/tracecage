@@ -89,7 +89,7 @@ describe("openTraceStore", () => {
     const second = open({ dbPath });
     const db = (second as unknown as { db: Database }).db;
     expect((db.query("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(
-      2,
+      3,
     );
     const tables = (
       db.query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as {
@@ -102,8 +102,163 @@ describe("openTraceStore", () => {
     expect(second.listRuns()).toHaveLength(1);
   });
 
-  test("migrates an existing v1 database without losing data", () => {
-    const dbPath = join(tempDir(), "v1.db");
+  test("v1 and both v2 origins converge to the exact same schema without losing data", () => {
+    const v1Schema = `
+      CREATE TABLE runs (
+        id TEXT PRIMARY KEY,
+        batch_id TEXT,
+        agent TEXT NOT NULL,
+        agent_version TEXT,
+        scenario_name TEXT NOT NULL,
+        prompt TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('running','success','error','no_mcp_called')),
+        error_class TEXT CHECK (error_class IN ('transport','json_rpc','tool','container')),
+        error_message TEXT,
+        started_at INTEGER NOT NULL,
+        finished_at INTEGER,
+        updated_at INTEGER NOT NULL,
+        exit_code INTEGER,
+        workspace_src TEXT NOT NULL
+      );
+      CREATE INDEX idx_runs_batch_id ON runs (batch_id);
+      CREATE INDEX idx_runs_status ON runs (status);
+      CREATE INDEX idx_runs_agent ON runs (agent);
+      CREATE INDEX idx_runs_scenario_name ON runs (scenario_name);
+      CREATE INDEX idx_runs_updated_at ON runs (updated_at);
+      CREATE TABLE mcp_invocations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+        server_name TEXT NOT NULL,
+        transport TEXT NOT NULL CHECK (transport IN ('stdio','streamable_http','sse')),
+        method TEXT NOT NULL,
+        tool_name TEXT,
+        args_json TEXT,
+        response_json TEXT,
+        latency_ms REAL NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('ok','error')),
+        error_class TEXT CHECK (error_class IN ('transport','json_rpc','tool')),
+        error_message TEXT,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX idx_mcp_invocations_run ON mcp_invocations (run_id, created_at);
+      CREATE TABLE run_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+        type TEXT NOT NULL,
+        message TEXT,
+        data_json TEXT,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX idx_run_events_run ON run_events (run_id, id);
+      CREATE TABLE workspace_diffs (
+        run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+        files_added INTEGER NOT NULL,
+        files_modified INTEGER NOT NULL,
+        files_deleted INTEGER NOT NULL,
+        files_json TEXT NOT NULL,
+        patch TEXT,
+        created_at INTEGER NOT NULL
+      );
+    `;
+
+    const paginationV2Indexes = `
+      CREATE INDEX idx_runs_started_at ON runs (started_at DESC, id DESC, agent, status);
+      CREATE INDEX idx_runs_agent_started ON runs (agent, started_at DESC, id DESC);
+      CREATE INDEX idx_runs_status_started ON runs (status, started_at DESC, id DESC);
+      CREATE INDEX idx_mcp_invocations_created ON mcp_invocations (created_at DESC, id DESC);
+      CREATE INDEX idx_mcp_invocations_method_created ON mcp_invocations (method, created_at DESC, id DESC, status);
+      CREATE INDEX idx_mcp_invocations_server_method_created ON mcp_invocations (server_name, method, created_at DESC, id DESC);
+      CREATE INDEX idx_mcp_invocations_run_stats ON mcp_invocations (run_id, method, server_name, tool_name, status, latency_ms);
+      CREATE INDEX idx_mcp_invocations_server_method_status ON mcp_invocations (server_name, method, status);
+      CREATE INDEX idx_mcp_invocations_method_tool_latency ON mcp_invocations (method, server_name, tool_name, latency_ms, status);
+      CREATE INDEX idx_mcp_invocations_method_latency ON mcp_invocations (method, latency_ms, status);
+    `;
+
+    const pr53V2Indexes = `
+      CREATE INDEX IF NOT EXISTS idx_runs_started_at ON runs (started_at, id);
+      CREATE INDEX IF NOT EXISTS idx_mcp_invocations_created_at ON mcp_invocations (created_at);
+      CREATE INDEX IF NOT EXISTS idx_mcp_invocations_method ON mcp_invocations (method, created_at);
+      CREATE INDEX IF NOT EXISTS idx_mcp_invocations_stats
+        ON mcp_invocations (run_id, method, server_name, tool_name, status, latency_ms);
+    `;
+
+    const normalizeSql = (sql: string) => sql.replace(/\s+/g, " ").trim();
+    const readSchema = (store: TraceStore) => {
+      const db = (store as unknown as { db: Database }).db;
+      const version = (db.query("PRAGMA user_version").get() as { user_version: number })
+        .user_version;
+      const objects = (
+        db
+          .query(
+            `SELECT type, name, tbl_name, sql FROM sqlite_master
+              WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'
+              ORDER BY type, name`,
+          )
+          .all() as { type: string; name: string; tbl_name: string; sql: string }[]
+      ).map((row) => ({ ...row, sql: normalizeSql(row.sql) }));
+      return { version, objects };
+    };
+
+    const seedOrigin = (name: string, extraSql: string, userVersion: number): string => {
+      const dbPath = join(tempDir(), `${name}.db`);
+      const raw = new Database(dbPath);
+      raw.run(v1Schema);
+      if (extraSql) raw.run(extraSql);
+      raw.run(`PRAGMA user_version = ${userVersion}`);
+      const insertRun = raw.prepare(
+        `INSERT INTO runs (id, batch_id, agent, agent_version, scenario_name, prompt, status,
+           started_at, finished_at, updated_at, exit_code, workspace_src)
+         VALUES (?, NULL, ?, '1.0', ?, 'prompt', 'success', ?, ?, ?, 0, '/w')`,
+      );
+      insertRun.run("legacy-run-1", "legacy-agent", "old-scenario", 1000, 2000, 2000);
+      insertRun.finalize();
+      const insertInv = raw.prepare(
+        `INSERT INTO mcp_invocations (run_id, server_name, transport, method, tool_name,
+           args_json, response_json, latency_ms, status, created_at)
+         VALUES ('legacy-run-1', 'ref', 'stdio', 'tools/call', 'echo', '{"a":1}', '{"ok":true}', 12, 'ok', 1500)`,
+      );
+      insertInv.run();
+      insertInv.finalize();
+      raw.close();
+      return dbPath;
+    };
+
+    const freshSchema = readSchema(open({ dbPath: join(tempDir(), "fresh.db") }));
+    expect(freshSchema.version).toBe(3);
+
+    const origins = [
+      { label: "plain-v1", path: seedOrigin("plain-v1", "", 1) },
+      { label: "v1-preexisting-index", path: seedOrigin("v1-partial", pr53V2Indexes, 1) },
+      { label: "v2-pagination", path: seedOrigin("v2-pagination", paginationV2Indexes, 2) },
+      { label: "v2-pr53", path: seedOrigin("v2-pr53", pr53V2Indexes, 2) },
+    ];
+
+    for (const origin of origins) {
+      const migrated = open({ dbPath: origin.path });
+      const schema = readSchema(migrated);
+      expect(schema).toEqual(freshSchema);
+
+      const indexNames = schema.objects.filter((o) => o.type === "index").map((o) => o.name);
+      expect(indexNames).toContain("idx_runs_started_at");
+      expect(indexNames).toContain("idx_runs_agent_started");
+      expect(indexNames).toContain("idx_mcp_invocations_method_created");
+      expect(indexNames).toContain("idx_mcp_invocations_run_stats");
+      expect(indexNames).not.toContain("idx_mcp_invocations_created_at");
+      expect(indexNames).not.toContain("idx_mcp_invocations_method");
+      expect(indexNames).not.toContain("idx_mcp_invocations_stats");
+
+      const searched = migrated.searchRuns({ search: "old-scenario" });
+      expect(searched.total).toBe(1);
+      expect(searched.runs[0]?.id).toBe("legacy-run-1");
+      expect(migrated.getOverview().agents.map((a) => a.agent)).toEqual(["legacy-agent"]);
+      expect(migrated.getRunSummaries(searched.runs).get("legacy-run-1")?.invocationCount).toBe(1);
+      expect(migrated.getStats().calls.calls).toBe(1);
+    }
+  });
+
+  test("concurrent opens migrate safely without SQLITE_BUSY or index collision", async () => {
+    const dir = tempDir();
+    const dbPath = join(dir, "concurrent-v1.db");
     const raw = new Database(dbPath);
     raw.run(`
       CREATE TABLE runs (
@@ -163,42 +318,71 @@ describe("openTraceStore", () => {
       );
       PRAGMA user_version = 1;
     `);
-    const insertRun = raw.prepare(
-      `INSERT INTO runs (id, batch_id, agent, agent_version, scenario_name, prompt, status,
-         started_at, finished_at, updated_at, exit_code, workspace_src)
-       VALUES (?, NULL, ?, '1.0', ?, 'prompt', 'success', ?, ?, ?, 0, '/w')`,
-    );
-    insertRun.run("legacy-run-1", "legacy-agent", "old-scenario", 1000, 2000, 2000);
-    insertRun.finalize();
-    const insertInv = raw.prepare(
-      `INSERT INTO mcp_invocations (run_id, server_name, transport, method, tool_name,
-         args_json, response_json, latency_ms, status, created_at)
-       VALUES ('legacy-run-1', 'ref', 'stdio', 'tools/call', 'echo', '{"a":1}', '{"ok":true}', 12, 'ok', 1500)`,
-    );
-    insertInv.run();
-    insertInv.finalize();
     raw.close();
 
-    const migrated = open({ dbPath });
-    const db = (migrated as unknown as { db: Database }).db;
-    expect((db.query("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(
-      2,
+    const openerScript = join(dir, "opener.ts");
+    writeFileSync(
+      openerScript,
+      `import { openTraceStore } from ${JSON.stringify(
+        `file://${import.meta.dir}/../src/index.ts`.replace(/\\/g, "/"),
+      )};
+const store = openTraceStore({ dbPath: process.argv[2] });
+store.createRun({
+  id: process.argv[3],
+  agent: "claude",
+  scenarioName: "concurrent-open",
+  prompt: "p",
+  workspaceSrc: "/w",
+});
+store.close();
+`,
     );
-    const indexes = (
-      db.query("SELECT name FROM sqlite_master WHERE type = 'index'").all() as { name: string }[]
-    ).map((r) => r.name);
-    expect(indexes).toContain("idx_runs_started_at");
-    expect(indexes).toContain("idx_runs_agent_started");
-    expect(indexes).toContain("idx_mcp_invocations_method_created");
-    expect(indexes).toContain("idx_mcp_invocations_run_stats");
 
-    const searched = migrated.searchRuns({ search: "old-scenario" });
-    expect(searched.total).toBe(1);
-    expect(searched.runs[0]?.id).toBe("legacy-run-1");
-    expect(migrated.getOverview().agents.map((a) => a.agent)).toEqual(["legacy-agent"]);
-    expect(migrated.getRunSummaries(searched.runs).get("legacy-run-1")?.invocationCount).toBe(1);
-    expect(migrated.getStats().calls.calls).toBe(1);
-  });
+    const workers = Array.from({ length: 6 }, (_, i) =>
+      Bun.spawn(["bun", openerScript, dbPath, `worker-${i}`], {
+        stdout: "pipe",
+        stderr: "pipe",
+      }),
+    );
+    const results = await Promise.all(
+      workers.map(async (proc) => ({
+        code: await proc.exited,
+        stderr: await new Response(proc.stderr).text(),
+      })),
+    );
+    for (const r of results) {
+      expect(r.stderr).toBe("");
+      expect(r.code).toBe(0);
+    }
+
+    const store = open({ dbPath });
+    const db = (store as unknown as { db: Database }).db;
+    expect((db.query("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(
+      3,
+    );
+    expect(store.searchRuns().total).toBe(6);
+
+    // Also verify concurrent opens on a brand-new database (v0 -> v3).
+    const freshDbPath = join(dir, "concurrent-v0.db");
+    const freshWorkers = Array.from({ length: 6 }, (_, i) =>
+      Bun.spawn(["bun", openerScript, freshDbPath, `fresh-${i}`], {
+        stdout: "pipe",
+        stderr: "pipe",
+      }),
+    );
+    const freshResults = await Promise.all(
+      freshWorkers.map(async (proc) => ({
+        code: await proc.exited,
+        stderr: await new Response(proc.stderr).text(),
+      })),
+    );
+    for (const r of freshResults) {
+      expect(r.stderr).toBe("");
+      expect(r.code).toBe(0);
+    }
+    const freshStore = open({ dbPath: freshDbPath });
+    expect(freshStore.searchRuns().total).toBe(6);
+  }, 30000);
 });
 
 describe("runs", () => {
@@ -306,6 +490,32 @@ describe("runs", () => {
     expect(anchored.total).toBe(3);
     expect(anchored.runs.map((r) => r.id)).toEqual([r1.id]);
     expect(store.searchRuns({ limit: 2 }).runs[0]?.id).toBe(r4.id);
+  });
+
+  test("listRuns and searchRuns ignore case beyond ASCII and compose with other filters", () => {
+    const store = open({ dbPath: ":memory:" });
+    store.createRun({
+      ...RUN_INPUT,
+      id: "run-ñ-1",
+      agent: "claude",
+      scenarioName: "Ándice_100%",
+      startedAt: 1000,
+    });
+    store.createRun({
+      ...RUN_INPUT,
+      id: "run-cafe-2",
+      agent: "CaféBot",
+      scenarioName: "plain",
+      startedAt: 2000,
+    });
+
+    expect(store.listRuns({ search: "ándice" }).map((r) => r.id)).toEqual(["run-ñ-1"]);
+    expect(store.searchRuns({ search: "ándice_100%" })).toMatchObject({ total: 1 });
+    expect(store.searchRuns({ search: "ÁNDICE" }).runs.map((r) => r.id)).toEqual(["run-ñ-1"]);
+    expect(store.searchRuns({ search: "cafébot" }).runs.map((r) => r.id)).toEqual(["run-cafe-2"]);
+    expect(store.searchRuns({ search: "Ñ" }).runs.map((r) => r.id)).toEqual(["run-ñ-1"]);
+    expect(store.searchRuns({ search: "ándice", agent: "codex" })).toEqual({ runs: [], total: 0 });
+    expect(store.searchRuns({ search: "über" })).toEqual({ runs: [], total: 0 });
   });
 
   test("listLatestRunsByAgent and getOverview cover whole history beyond 100 runs", () => {

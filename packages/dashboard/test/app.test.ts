@@ -122,6 +122,18 @@ describe("REST API", () => {
     expect(found.total).toBe(1);
     expect(found.runs[0].run.id).toBe(r1.id);
 
+    const unicode = store.createRun({
+      ...RUN,
+      id: "unicode-05",
+      scenarioName: "Ándice-review",
+      startedAt: 5000,
+    });
+    const foundUnicode = await (
+      await app.request(`/api/runs?q=${encodeURIComponent("ándice")}`)
+    ).json();
+    expect(foundUnicode.total).toBe(1);
+    expect(foundUnicode.runs[0].run.id).toBe(unicode.id);
+
     for (const query of [
       "runs?limit=0",
       "runs?limit=201",
