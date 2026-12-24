@@ -4,7 +4,11 @@ import { type LiveEvent, type UiState, applySseEvent, emptyUiState } from "./lib
 
 export type ConnectionState = "connecting" | "live" | "reconnecting";
 
-const SSE_EVENTS: SseEventName[] = ["run.updated", "invocation.created", "run_event.created"];
+const SSE_DATA_EVENTS: Exclude<SseEventName, "ready">[] = [
+  "run.updated",
+  "invocation.created",
+  "run_event.created",
+];
 
 /**
  * Subscribe to /api/events, feeding every message through the pure
@@ -17,9 +21,18 @@ export function useLiveEvents(): { state: UiState; connection: ConnectionState }
 
   useEffect(() => {
     const source = new EventSource("/api/events");
+    let disconnected = false;
     source.onopen = () => setConnection("live");
-    source.onerror = () => setConnection("reconnecting");
-    for (const name of SSE_EVENTS) {
+    source.onerror = () => {
+      disconnected = true;
+      setConnection("reconnecting");
+    };
+    source.addEventListener("ready", (message) => {
+      const data = JSON.parse((message as MessageEvent).data);
+      dispatch({ event: "ready", data, reconnected: disconnected });
+      disconnected = false;
+    });
+    for (const name of SSE_DATA_EVENTS) {
       source.addEventListener(name, (message) => {
         const data = JSON.parse((message as MessageEvent).data);
         dispatch({ event: name, data } as LiveEvent);

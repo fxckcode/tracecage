@@ -39,7 +39,9 @@ function metricRow(label: string, values: (number | null)[]): ComparisonRow {
 
 /** Builds the comparison matrix rows for a batch (one column per agent, launch order). */
 export function buildComparisonMatrix(entries: BatchEntry[]): ComparisonRow[] {
-  const cols = [...entries].sort((a, b) => a.run.startedAt - b.run.startedAt);
+  const cols = [...entries].sort(
+    (a, b) => a.run.startedAt - b.run.startedAt || a.run.id.localeCompare(b.run.id),
+  );
   const diffText = (d: BatchEntry["diff"]) =>
     d ? `+${d.filesAdded} ~${d.filesModified} -${d.filesDeleted}` : "—";
   return [

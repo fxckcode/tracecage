@@ -18,7 +18,7 @@ export function App() {
         ) : route.name === "calls" ? (
           <CallsList server={route.server} tool={route.tool} live={state} />
         ) : route.name === "batches" ? (
-          <BatchesList />
+          <BatchesList live={state} />
         ) : route.name === "batch" ? (
           <BatchDetail key={route.id} batchId={route.id} live={state} />
         ) : (

@@ -8,5 +8,5 @@
       "@tracecage/*": ["../*/src/index.ts"]
     }
   },
-  "include": ["src/ui", "src/shared"]
+  "include": ["src/ui", "src/shared", "test/*.tsx"]
 }

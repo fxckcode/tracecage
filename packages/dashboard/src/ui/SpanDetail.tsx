@@ -2,7 +2,7 @@ import type { Run, RunEvent, StoredInvocation, StoredWorkspaceDiff } from "@trac
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { SameCall } from "./SameCall.js";
 import { DiffView, Segmented, SpanIcon, StatusText, Tabs } from "./components.js";
-import { formatMs, formatTimestamp } from "./lib/state.js";
+import { type UiState, formatMs, formatTimestamp } from "./lib/state.js";
 import { type Span, invocationStart, listedTools, payloadFields } from "./lib/trace.js";
 
 type PayloadFormat = "fields" | "json";
@@ -57,11 +57,13 @@ export function InvocationDetail({
   inv,
   run,
   siblings,
+  live,
 }: {
   span: Span;
   inv: StoredInvocation;
   run: Run;
   siblings: StoredInvocation[];
+  live: UiState;
 }) {
   const [tab, setTab] = useState<"io" | "attributes">("io");
   const [format, setFormat] = useState<PayloadFormat>("fields");
@@ -149,7 +151,7 @@ export function InvocationDetail({
               />
             )}
           </Card>
-          <SameCall inv={inv} run={run} siblings={siblings} />
+          <SameCall inv={inv} run={run} siblings={siblings} live={live} />
         </div>
       ) : (
         <div className="detail-body" role="tabpanel" aria-label="Attributes">
@@ -271,6 +273,7 @@ export function RunOverview({
   invocations,
   events,
   diff,
+  diffError,
 }: {
   run: Run;
   span: Span;
@@ -279,6 +282,7 @@ export function RunOverview({
   invocations: StoredInvocation[];
   events: RunEvent[];
   diff: StoredWorkspaceDiff | null;
+  diffError?: string | null;
 }) {
   const servers = [...new Set(invocations.map((i) => i.serverName))];
   return (
@@ -304,7 +308,14 @@ export function RunOverview({
         ]}
       />
       <div className="detail-body" role="tabpanel" aria-label={tab}>
-        {tab === "diff" && <DiffView diff={diff} />}
+        {tab === "diff" &&
+          (diffError ? (
+            <p role="alert" className="error-text">
+              Workspace diff could not be loaded: {diffError}
+            </p>
+          ) : (
+            <DiffView diff={diff} />
+          ))}
         {tab === "logs" && <Logs events={events} />}
         {tab === "overview" && (
           <>

@@ -22,6 +22,7 @@ export function RunsList({ agent, live }: { agent?: string; live: UiState }) {
   const [serverRuns, setServerRuns] = useState<{ run: Run; summary: RunSummary }[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reconcile on SSE reconnect
   useEffect(() => {
     let cancelled = false;
     api
@@ -36,7 +37,7 @@ export function RunsList({ agent, live }: { agent?: string; live: UiState }) {
     return () => {
       cancelled = true;
     };
-  }, [agent, status]);
+  }, [agent, status, live.reconnects]);
 
   // Merge server-fetched rows with live updates (live wins by recency of update).
   const runs = useMemo(() => {
