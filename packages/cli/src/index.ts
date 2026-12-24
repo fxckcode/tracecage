@@ -1,12 +1,19 @@
 import { existsSync, statSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import { createInterface } from "node:readline/promises";
 import {
   AGENT_IDS,
   type AgentId,
   ConfigError,
+  type Run as StoredRun,
+  type TraceStore,
   adapterFor,
   loadConfig,
+  openTraceStore,
+  removeTrace,
+  resolveTraceCageHome,
   summarizeInvocations,
+  traceRunArtifactDir,
 } from "@tracecage/core";
 import { startDashboardServer } from "@tracecage/dashboard";
 import { Command } from "commander";
@@ -15,7 +22,59 @@ import { readRunDiff } from "./diff-command.js";
 import { authAgent, runAgent } from "./runner.js";
 import { SAMPLE_CONFIG } from "./sample-config.js";
 
-export function createProgram(): Command {
+export interface CreateProgramOptions {
+  /** Environment used for tracecage state resolution; tests supply an isolated home. */
+  env?: NodeJS.ProcessEnv;
+  /** Test seam for the exact-id confirmation prompt. */
+  confirmRemoval?: (runId: string) => Promise<boolean>;
+}
+
+async function confirmRemovalInteractively(runId: string): Promise<boolean> {
+  if (!process.stdin.isTTY) {
+    console.error(
+      "Interactive confirmation is unavailable on this input stream; rerun with --yes to confirm deletion explicitly.",
+    );
+    return false;
+  }
+  const readline = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    const answer = await readline.question(`Type the run id "${runId}" to delete it: `);
+    return answer.trim() === runId;
+  } finally {
+    readline.close();
+  }
+}
+
+function timestamp(ms: number | null): string {
+  return ms === null ? "-" : new Date(ms).toISOString();
+}
+
+/** Prints the data a user is about to delete before any confirmation is requested. */
+function printRemovalPreview(store: TraceStore, run: StoredRun, artifactDir: string): void {
+  const summary = store.getRunSummary(run.id);
+  const diff = store.getDiff(run.id);
+  console.log(`Run ${run.id}`);
+  console.log(`  agent: ${run.agent}`);
+  console.log(`  scenario: ${run.scenarioName}`);
+  console.log(`  status: ${run.status}${run.exitCode === null ? "" : ` (exit ${run.exitCode})`}`);
+  console.log(`  started: ${timestamp(run.startedAt)}`);
+  console.log(`  finished: ${timestamp(run.finishedAt)}`);
+  if (run.batchId) console.log(`  batch: ${run.batchId} (other members are preserved)`);
+  const errors = summary.protocolErrorCount + summary.failedToolCallCount;
+  console.log(`  invocations: ${summary.protocolRequestCount} (${errors} errors)`);
+  console.log(
+    diff
+      ? `  workspace diff: +${diff.filesAdded} ~${diff.filesModified} -${diff.filesDeleted}`
+      : "  workspace diff: none recorded",
+  );
+  console.log(`  artifacts: ${artifactDir}`);
+  console.log(
+    "\nThis deletes the local SQLite rows and artifact files shown above. Auth volumes, " +
+      "the source workspace, other batch members and remote systems are not touched.",
+  );
+}
+
+export function createProgram(programOptions: CreateProgramOptions = {}): Command {
   const program = new Command();
 
   program
@@ -95,7 +154,8 @@ export function createProgram(): Command {
           if (options.unredacted) {
             console.warn(
               "WARNING: --unredacted stores credentials and payloads in plain text under " +
-                "TRACECAGE_HOME. Use test accounts only and delete the run afterwards.",
+                "TRACECAGE_HOME. Use test accounts only and remove the run afterwards with " +
+                "tracecage remove <run-id>.",
             );
           }
           if (adapters.length > 1) {
@@ -161,6 +221,54 @@ export function createProgram(): Command {
       } catch (error) {
         console.error(error instanceof Error ? error.message : String(error));
         process.exitCode = 1;
+      }
+    });
+
+  program
+    .command("remove")
+    .description("Preview and remove one local trace and its artifacts")
+    .argument("<run-id>", "id of a finished recorded run")
+    .option("--yes", "confirm deletion explicitly without an interactive prompt")
+    .action(async (runId: string, commandOptions: { yes?: boolean }) => {
+      const home = resolveTraceCageHome(programOptions.env);
+      let store: TraceStore | undefined;
+      try {
+        const artifactDir = traceRunArtifactDir(home, runId);
+        store = openTraceStore({ home });
+        const run = store.getRun(runId);
+        if (!run) throw new Error(`Trace not found: ${runId}`);
+        if (run.status === "running") {
+          throw new Error(
+            `Refusing to remove active run ${runId}; wait for it to finish or stop it first`,
+          );
+        }
+
+        printRemovalPreview(store, run, artifactDir);
+        const confirmed = commandOptions.yes
+          ? true
+          : await (programOptions.confirmRemoval ?? confirmRemovalInteractively)(runId);
+        if (!confirmed) {
+          console.error("Aborted; trace was not removed.");
+          process.exitCode = 1;
+          return;
+        }
+
+        const result = removeTrace({ store, home, runId });
+        if (result.failures.length) {
+          console.error(`Partial removal of trace ${runId}:`);
+          for (const failure of result.failures) {
+            console.error(`- ${failure.target}: ${failure.message}`);
+          }
+          console.error("Fix the cause and rerun the same command; removal is safe to retry.");
+          process.exitCode = 1;
+          return;
+        }
+        console.log(`Removed trace ${runId}`);
+      } catch (error) {
+        console.error(error instanceof Error ? error.message : String(error));
+        process.exitCode = 1;
+      } finally {
+        store?.close();
       }
     });
 

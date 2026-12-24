@@ -621,6 +621,21 @@ export class TraceStore {
     return row ? toRun(row as Record<string, unknown>) : null;
   }
 
+  /**
+   * Deletes one run and every row owned by it. Child tables are deleted explicitly so the
+   * operation is complete even if a caller constructed the store without foreign keys.
+   */
+  deleteRun(id: string): boolean {
+    if (!this.getRun(id)) return false;
+    this.db.transaction(() => {
+      this.stmt("DELETE FROM mcp_invocations WHERE run_id = ?").run(id);
+      this.stmt("DELETE FROM run_events WHERE run_id = ?").run(id);
+      this.stmt("DELETE FROM workspace_diffs WHERE run_id = ?").run(id);
+      this.stmt("DELETE FROM runs WHERE id = ?").run(id);
+    })();
+    return true;
+  }
+
   listRuns(options: ListRunsOptions = {}): Run[] {
     const { where, params } = runFilter(this.db, options);
     const sql = `SELECT * FROM runs${where} ORDER BY started_at DESC, id DESC LIMIT ? OFFSET ?`;
