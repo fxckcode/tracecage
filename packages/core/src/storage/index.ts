@@ -762,6 +762,7 @@ export class TraceStore {
       input.patch ?? null,
       Date.now(),
     );
+    this.touchRun(runId);
     return this.getDiff(runId) as WorkspaceDiff;
   }
 

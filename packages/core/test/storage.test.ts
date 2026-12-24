@@ -428,6 +428,26 @@ describe("getChangesSince", () => {
     expect(changes.invocations[0]?.id).toBe(changes.cursor.invocationId);
   });
 
+  test("saveDiff advances runs.updated_at so getChangesSince emits the run", () => {
+    const store = open({ dbPath: ":memory:" });
+    const run = store.createRun(RUN_INPUT);
+    store.finishRun(run.id, { status: "success", exitCode: 0 });
+    const cursor = store.getChangesSince({
+      runsUpdatedAt: 0,
+      invocationId: 0,
+      eventId: 0,
+    }).cursor;
+
+    store.saveDiff(run.id, {
+      files: [{ path: "after.txt", status: "added" }],
+      patch: "diff --git a/after.txt b/after.txt\nnew file mode 100644\n+hi\n",
+    });
+
+    const changes = store.getChangesSince(cursor);
+    expect(changes.runs.map((r) => r.id)).toEqual([run.id]);
+    expect(changes.cursor.runsUpdatedAt).toBeGreaterThan(cursor.runsUpdatedAt);
+  });
+
   test("runs finished in the same tick are all returned across polls", () => {
     const store = open({ dbPath: ":memory:" });
     const r1 = store.createRun(RUN_INPUT);
