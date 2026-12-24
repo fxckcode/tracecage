@@ -51,6 +51,7 @@ export { type RedactionOptions, REDACTED, redact } from "./redact.js";
 export {
   ADAPTERS,
   adapterFor,
+  agyAdapter,
   claudeAdapter,
   codexAdapter,
   opencodeAdapter,
