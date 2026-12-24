@@ -3,6 +3,15 @@ import { useState } from "react";
 import { splitUnifiedDiff } from "./lib/diff.js";
 import { formatMs, formatTimestamp, latencyBarWidth } from "./lib/state.js";
 
+// Safari can drop native table semantics when mobile cards use display: block.
+export const listRoles = {
+  table: "table",
+  group: "rowgroup",
+  row: "row",
+  header: "columnheader",
+  cell: "cell",
+} as const;
+
 export function JsonBlock({ value }: { value: unknown }) {
   return <pre className="json">{JSON.stringify(value, null, 2)}</pre>;
 }

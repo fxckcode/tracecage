@@ -1,6 +1,7 @@
 import type { Run, StoredRunStatus } from "@tracecage/core";
 import { useEffect, useMemo, useState } from "react";
 import { api } from "./api.js";
+import { listRoles } from "./components.js";
 import { statusBadge } from "./lib/badges.js";
 import { formatDuration, formatTimestamp } from "./lib/state.js";
 import type { UiState } from "./lib/state.js";
@@ -94,22 +95,26 @@ export function RunsList({ live }: { live: UiState }) {
         </p>
       )}
 
-      <table className="runs-table">
-        <thead>
-          <tr>
-            <th>Agent</th>
-            <th>Scenario</th>
-            <th>Status</th>
-            <th>Started</th>
-            <th>Duration</th>
-            <th className="num">Calls</th>
-            <th className="num">Errors</th>
+      <table role={listRoles.table} className="runs-table">
+        <thead role={listRoles.group}>
+          <tr role={listRoles.row}>
+            <th role={listRoles.header}>Agent</th>
+            <th role={listRoles.header}>Scenario</th>
+            <th role={listRoles.header}>Status</th>
+            <th role={listRoles.header}>Started</th>
+            <th role={listRoles.header}>Duration</th>
+            <th role={listRoles.header} className="num">
+              Calls
+            </th>
+            <th role={listRoles.header} className="num">
+              Errors
+            </th>
           </tr>
         </thead>
-        <tbody>
+        <tbody role={listRoles.group}>
           {runs.map((run) => (
-            <tr key={run.id}>
-              <td data-label="Agent">
+            <tr role={listRoles.row} key={run.id}>
+              <td role={listRoles.cell} data-label="Agent">
                 <a href={`#/runs/${encodeURIComponent(run.id)}`}>{run.agent}</a>
                 {run.batchId && (
                   <>
@@ -124,23 +129,29 @@ export function RunsList({ live }: { live: UiState }) {
                   </>
                 )}
               </td>
-              <td data-label="Scenario">{run.scenarioName}</td>
-              <td data-label="Status">
+              <td role={listRoles.cell} data-label="Scenario">
+                {run.scenarioName}
+              </td>
+              <td role={listRoles.cell} data-label="Status">
                 <Badge run={run} />
               </td>
-              <td data-label="Started">{formatTimestamp(run.startedAt)}</td>
-              <td data-label="Duration">{formatDuration(run.startedAt, run.finishedAt)}</td>
-              <td data-label="Calls" className="num">
+              <td role={listRoles.cell} data-label="Started">
+                {formatTimestamp(run.startedAt)}
+              </td>
+              <td role={listRoles.cell} data-label="Duration">
+                {formatDuration(run.startedAt, run.finishedAt)}
+              </td>
+              <td role={listRoles.cell} data-label="Calls" className="num">
                 {summaries[run.id]?.invocationCount ?? "—"}
               </td>
-              <td data-label="Errors" className="num">
+              <td role={listRoles.cell} data-label="Errors" className="num">
                 {summaries[run.id]?.errorCount ?? "—"}
               </td>
             </tr>
           ))}
           {runs.length === 0 && (
-            <tr>
-              <td colSpan={7} className="empty">
+            <tr role={listRoles.row}>
+              <td role={listRoles.cell} colSpan={7} className="empty">
                 No runs yet — execute `tracecage run` or `bun scripts/seed.ts`.
               </td>
             </tr>

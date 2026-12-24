@@ -2,7 +2,7 @@ import type { BatchInfo, StoredInvocation, StoredWorkspaceDiff } from "@tracecag
 import { useEffect, useMemo, useState } from "react";
 import type { BatchEntry } from "../shared/api-types.js";
 import { api } from "./api.js";
-import { DiffView, InvocationTimeline } from "./components.js";
+import { DiffView, InvocationTimeline, listRoles } from "./components.js";
 import { statusBadge } from "./lib/badges.js";
 import { buildComparisonMatrix } from "./lib/compare.js";
 import { type UiState, formatTimestamp } from "./lib/state.js";
@@ -30,28 +30,34 @@ export function BatchesList() {
           {error}
         </p>
       )}
-      <table className="runs-table">
-        <thead>
-          <tr>
-            <th>Batch</th>
-            <th>Scenario</th>
-            <th>Started</th>
-            <th>Agents</th>
-            <th>Status</th>
+      <table role={listRoles.table} className="runs-table">
+        <thead role={listRoles.group}>
+          <tr role={listRoles.row}>
+            <th role={listRoles.header}>Batch</th>
+            <th role={listRoles.header}>Scenario</th>
+            <th role={listRoles.header}>Started</th>
+            <th role={listRoles.header}>Agents</th>
+            <th role={listRoles.header}>Status</th>
           </tr>
         </thead>
-        <tbody>
+        <tbody role={listRoles.group}>
           {(batches ?? []).map((b) => (
-            <tr key={b.batchId}>
-              <td data-label="Batch">
+            <tr role={listRoles.row} key={b.batchId}>
+              <td role={listRoles.cell} data-label="Batch">
                 <a href={`#/batches/${encodeURIComponent(b.batchId)}`} className="mono">
                   {b.batchId.slice(0, 8)}
                 </a>
               </td>
-              <td data-label="Scenario">{b.scenarioName}</td>
-              <td data-label="Started">{formatTimestamp(b.startedAt)}</td>
-              <td data-label="Agents">{b.agents.join(", ")}</td>
-              <td data-label="Status" className="muted">
+              <td role={listRoles.cell} data-label="Scenario">
+                {b.scenarioName}
+              </td>
+              <td role={listRoles.cell} data-label="Started">
+                {formatTimestamp(b.startedAt)}
+              </td>
+              <td role={listRoles.cell} data-label="Agents">
+                {b.agents.join(", ")}
+              </td>
+              <td role={listRoles.cell} data-label="Status" className="muted">
                 {b.statusCounts.success} ok · {b.statusCounts.error} err ·{" "}
                 {b.statusCounts.no_mcp_called} none
                 {b.statusCounts.running ? ` · ${b.statusCounts.running} running` : ""}
@@ -59,8 +65,8 @@ export function BatchesList() {
             </tr>
           ))}
           {batches?.length === 0 && (
-            <tr>
-              <td colSpan={5} className="empty">
+            <tr role={listRoles.row}>
+              <td role={listRoles.cell} colSpan={5} className="empty">
                 No batches yet — run `tracecage run --agents a,b`.
               </td>
             </tr>

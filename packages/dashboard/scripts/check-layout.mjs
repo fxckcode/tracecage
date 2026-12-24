@@ -22,7 +22,11 @@ async function checkLayout(selector) {
 
 async function checkList(mobile) {
   await checkLayout(".runs-table tbody a");
-  const table = page.locator(".runs-table");
+  const table = page.getByRole("table");
+  assert.equal(await table.count(), 1);
+  const headers = await table.getByRole("columnheader").allTextContents();
+  assert.ok(headers.length > 0);
+  assert.equal(await table.getByRole("row").nth(1).getByRole("cell").count(), headers.length);
   assert.equal(
     await table.evaluate((el) => getComputedStyle(el).display),
     mobile ? "block" : "table",
@@ -33,7 +37,7 @@ async function checkList(mobile) {
       .first()
       .locator("td")
       .evaluateAll((cells) => cells.map((cell) => cell.dataset.label));
-    assert.deepEqual(labels, await table.locator("thead th").allTextContents());
+    assert.deepEqual(labels, headers);
   }
 }
 
