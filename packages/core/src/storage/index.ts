@@ -166,6 +166,10 @@ export interface ListRunsOptions {
   status?: RunStatus;
   scenario?: string;
   batchId?: string;
+  /** Case-insensitive text matched against the run ID, scenario and agent. */
+  search?: string;
+  /** Only runs started at or before this time (epoch ms), so later pages hold still. */
+  until?: number;
   limit?: number;
   offset?: number;
 }
@@ -239,6 +243,14 @@ export function summarizeInvocations(
     p95ToolLatencyMs: n > 0 ? (latencies[Math.ceil(0.95 * n) - 1] ?? null) : null,
     durationMs,
   };
+}
+
+/** Whole-history counts, without the latency percentiles of {@link TraceStats}. */
+export interface TraceTotals {
+  runs: number;
+  /** `tools/call` requests. */
+  calls: number;
+  servers: TraceStats["servers"];
 }
 
 // ---------- redaction ----------
@@ -350,7 +362,80 @@ const MIGRATIONS: Migration[] = [
       );
     `,
   },
+  {
+    version: 2,
+    name: "history-indexes",
+    // Run and call pages in display order, and a covering index so that aggregates never read
+    // the stored payloads. IF NOT EXISTS: two processes may open an old database at once.
+    sql: `
+      CREATE INDEX IF NOT EXISTS idx_runs_started_at ON runs (started_at, id);
+      CREATE INDEX IF NOT EXISTS idx_mcp_invocations_created_at ON mcp_invocations (created_at);
+      CREATE INDEX IF NOT EXISTS idx_mcp_invocations_method
+        ON mcp_invocations (method, created_at);
+      CREATE INDEX IF NOT EXISTS idx_mcp_invocations_stats
+        ON mcp_invocations (run_id, method, server_name, tool_name, status, latency_ms);
+    `,
+  },
 ];
+
+// ---------- queries ----------
+
+/**
+ * SQLite's LIKE ignores case for ASCII only. Other searches are matched here instead, at the
+ * cost of reading every run's three searchable columns.
+ */
+function searchRunIds(db: Database, text: string): string[] {
+  const needle = text.toLowerCase();
+  const rows = db.query("SELECT id, scenario_name, agent FROM runs").all();
+  return (rows as Record<string, string>[])
+    .filter((row) => Object.values(row).some((value) => value.toLowerCase().includes(needle)))
+    .map((row) => row.id as string);
+}
+
+/** A LIKE pattern matching `text` literally; pair it with `ESCAPE '\\'`. */
+function containsPattern(text: string): string {
+  return `%${text.replace(/[\\%_]/g, "\\$&")}%`;
+}
+
+function runFilter(
+  db: Database,
+  options: ListRunsOptions,
+): { where: string; params: (string | number)[] } {
+  const where: string[] = [];
+  const params: (string | number)[] = [];
+  if (options.agent !== undefined) {
+    where.push("agent = ?");
+    params.push(options.agent);
+  }
+  if (options.status !== undefined) {
+    assertIn(options.status, RUN_STATUSES, "run status");
+    where.push("status = ?");
+    params.push(options.status);
+  }
+  if (options.scenario !== undefined) {
+    where.push("scenario_name = ?");
+    params.push(options.scenario);
+  }
+  if (options.batchId !== undefined) {
+    where.push("batch_id = ?");
+    params.push(options.batchId);
+  }
+  if (options.until !== undefined) {
+    where.push("started_at <= ?");
+    params.push(options.until);
+  }
+  const search = options.search?.trim();
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: the whole ASCII range
+  if (search && !/^[\x00-\x7f]*$/.test(search)) {
+    where.push("id IN (SELECT value FROM json_each(?))");
+    params.push(JSON.stringify(searchRunIds(db, search)));
+  } else if (search) {
+    const fields = ["id", "scenario_name", "agent"];
+    where.push(`(${fields.map((f) => `${f} LIKE ? ESCAPE '\\'`).join(" OR ")})`);
+    params.push(...fields.map(() => containsPattern(search)));
+  }
+  return { where: where.length ? ` WHERE ${where.join(" AND ")}` : "", params };
+}
 
 // ---------- row mapping ----------
 
@@ -537,28 +622,28 @@ export class TraceStore {
   }
 
   listRuns(options: ListRunsOptions = {}): Run[] {
-    const where: string[] = [];
-    const params: (string | number)[] = [];
-    if (options.agent !== undefined) {
-      where.push("agent = ?");
-      params.push(options.agent);
-    }
-    if (options.status !== undefined) {
-      assertIn(options.status, RUN_STATUSES, "run status");
-      where.push("status = ?");
-      params.push(options.status);
-    }
-    if (options.scenario !== undefined) {
-      where.push("scenario_name = ?");
-      params.push(options.scenario);
-    }
-    if (options.batchId !== undefined) {
-      where.push("batch_id = ?");
-      params.push(options.batchId);
-    }
-    const sql = `SELECT * FROM runs${where.length ? ` WHERE ${where.join(" AND ")}` : ""}
-      ORDER BY started_at DESC, id DESC LIMIT ? OFFSET ?`;
+    const { where, params } = runFilter(this.db, options);
+    const sql = `SELECT * FROM runs${where} ORDER BY started_at DESC, id DESC LIMIT ? OFFSET ?`;
     const rows = this.stmt(sql).all(...params, options.limit ?? 100, options.offset ?? 0);
+    return (rows as Record<string, unknown>[]).map(toRun);
+  }
+
+  /** How many runs match, ignoring `limit` and `offset`. */
+  countRuns(options: ListRunsOptions = {}): number {
+    const { where, params } = runFilter(this.db, options);
+    const row = this.stmt(`SELECT COUNT(*) AS total FROM runs${where}`).get(...params);
+    return (row as { total: number }).total;
+  }
+
+  /** The most recently started run of each agent, ordered by agent. */
+  latestRunsByAgent(): Run[] {
+    const rows = this.stmt(
+      `SELECT * FROM runs WHERE id IN (
+         SELECT id FROM (SELECT id, ROW_NUMBER() OVER
+           (PARTITION BY agent ORDER BY started_at DESC, id DESC) AS position FROM runs)
+          WHERE position = 1)
+        ORDER BY agent`,
+    ).all();
     return (rows as Record<string, unknown>[]).map(toRun);
   }
 
@@ -638,14 +723,14 @@ export class TraceStore {
     if (search) {
       const fields = ["i.tool_name", "i.args_json", "i.response_json", "i.error_message"];
       where.push(`(${fields.map((f) => `${f} LIKE ? ESCAPE '\\'`).join(" OR ")})`);
-      const pattern = `%${search.replace(/[\\%_]/g, "\\$&")}%`;
-      params.push(...fields.map(() => pattern));
+      params.push(...fields.map(() => containsPattern(search)));
     }
-    const from = `FROM mcp_invocations i JOIN runs r ON r.id = i.run_id
-      ${where.length ? `WHERE ${where.join(" AND ")}` : ""}`;
-    const { total } = this.stmt(`SELECT COUNT(*) AS total ${from}`).get(...params) as {
-      total: number;
-    };
+    const filter = where.length ? `WHERE ${where.join(" AND ")}` : "";
+    const from = `FROM mcp_invocations i JOIN runs r ON r.id = i.run_id ${filter}`;
+    // Every invocation has its run (foreign key), so counting does not need the join.
+    const { total } = this.stmt(`SELECT COUNT(*) AS total FROM mcp_invocations i ${filter}`).get(
+      ...params,
+    ) as { total: number };
     const rows = this.stmt(
       `SELECT i.*, r.agent, r.scenario_name ${from}
         ORDER BY i.created_at DESC, i.id DESC LIMIT ? OFFSET ?`,
@@ -684,13 +769,13 @@ export class TraceStore {
     const servers = this.stmt(
       `SELECT i.server_name AS server, SUM(i.method = 'tools/call') AS calls,
               SUM(i.method = 'tools/call' AND i.status = 'error') AS errors
-         FROM mcp_invocations i JOIN runs r ON r.id = i.run_id
+         FROM runs r CROSS JOIN mcp_invocations i ON i.run_id = r.id
         WHERE r.started_at >= ? GROUP BY i.server_name ORDER BY i.server_name`,
     ).all(since) as TraceStats["servers"];
 
     const calls = this.stmt(
       `SELECT i.server_name AS server, i.tool_name AS tool, r.agent, i.status, i.latency_ms AS ms
-         FROM mcp_invocations i JOIN runs r ON r.id = i.run_id
+         FROM runs r CROSS JOIN mcp_invocations i ON i.run_id = r.id
         WHERE r.started_at >= ? AND i.method = 'tools/call' ORDER BY i.latency_ms`,
     ).all(since) as CallRow[];
     const byTool = Map.groupBy(calls, (c) => JSON.stringify([c.server, c.tool]));
@@ -711,6 +796,17 @@ export class TraceStore {
         .sort((a, b) => a.agent.localeCompare(b.agent)),
       days: [...days].map(([day, entry]) => ({ day, ...entry })),
     };
+  }
+
+  getTotals(): TraceTotals {
+    const { runs } = this.stmt("SELECT COUNT(*) AS runs FROM runs").get() as { runs: number };
+    // No join: without a date range the runs table adds nothing.
+    const servers = this.stmt(
+      `SELECT server_name AS server, SUM(method = 'tools/call') AS calls,
+              SUM(method = 'tools/call' AND status = 'error') AS errors
+         FROM mcp_invocations GROUP BY server_name ORDER BY server_name`,
+    ).all() as TraceStats["servers"];
+    return { runs, calls: servers.reduce((sum, s) => sum + s.calls, 0), servers };
   }
 
   addEvent(input: AddEventInput): RunEvent {
@@ -809,6 +905,15 @@ export class TraceStore {
     return summarizeInvocations(this.listInvocations(runId), durationMs);
   }
 
+  /** A cursor past everything stored, for readers that only want what comes next. */
+  latestCursor(): ChangeCursor {
+    return this.stmt(
+      `SELECT COALESCE((SELECT MAX(updated_at) FROM runs), 0) AS runsUpdatedAt,
+              COALESCE((SELECT MAX(id) FROM mcp_invocations), 0) AS invocationId,
+              COALESCE((SELECT MAX(id) FROM run_events), 0) AS eventId`,
+    ).get() as ChangeCursor;
+  }
+
   getChangesSince(cursor: ChangeCursor): Changes {
     const limit = 1000;
     const runs = (
@@ -852,6 +957,15 @@ export class TraceStore {
   private closed = false;
 }
 
+function readUserVersion(db: Database): number {
+  const query = db.query("PRAGMA user_version");
+  try {
+    return (query.get() as { user_version: number }).user_version;
+  } finally {
+    query.finalize();
+  }
+}
+
 /** Open (or create) the trace store, applying pragmas and pending migrations. */
 export function openTraceStore(options: OpenTraceStoreOptions = {}): TraceStore {
   let dbPath = options.dbPath;
@@ -864,21 +978,29 @@ export function openTraceStore(options: OpenTraceStoreOptions = {}): TraceStore 
   }
 
   const db = new Database(dbPath);
-  if (dbPath !== ":memory:") {
-    db.run("PRAGMA journal_mode = WAL");
-  }
-  db.run("PRAGMA busy_timeout = 5000");
-  db.run("PRAGMA foreign_keys = ON");
+  try {
+    // Set the timeout before WAL or DDL, so that concurrent openers wait instead of failing.
+    db.run("PRAGMA busy_timeout = 5000");
+    if (dbPath !== ":memory:") {
+      db.run("PRAGMA journal_mode = WAL");
+    }
+    db.run("PRAGMA foreign_keys = ON");
 
-  const versionQuery = db.query("PRAGMA user_version");
-  const currentVersion = (versionQuery.get() as { user_version: number }).user_version;
-  versionQuery.finalize();
-  for (const migration of MIGRATIONS) {
-    if (migration.version <= currentVersion) continue;
-    db.transaction(() => {
-      db.run(migration.sql);
-      db.run(`PRAGMA user_version = ${migration.version}`);
-    })();
+    const latestVersion = MIGRATIONS.at(-1)?.version ?? 0;
+    if (readUserVersion(db) < latestVersion) {
+      // Take the write lock up front and re-read the version, so openers never migrate twice.
+      db.transaction(() => {
+        const currentVersion = readUserVersion(db);
+        for (const migration of MIGRATIONS) {
+          if (migration.version <= currentVersion) continue;
+          db.run(migration.sql);
+          db.run(`PRAGMA user_version = ${migration.version}`);
+        }
+      }).immediate();
+    }
+  } catch (error) {
+    db.close();
+    throw error;
   }
 
   return new TraceStore(db, options.redactor ?? defaultRedactor);

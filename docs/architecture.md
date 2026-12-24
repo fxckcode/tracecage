@@ -63,7 +63,8 @@ timeout or a kill. No bind mount or Docker socket is involved.
 
 ## Storage
 
-`packages/core/src/storage` owns the schema (migration 1): `runs` (status, error class,
+`packages/core/src/storage` owns the schema, versioned with `PRAGMA user_version` (migration 2 adds the
+indexes for paging and aggregating a large history): `runs` (status, error class,
 timestamps, `batch_id`), `mcp_invocations`, `run_events` (stdout/stderr/lifecycle),
 `workspace_diffs` (counts + file statuses + unified patch). `TraceStore` exposes typed
 queries plus `getChangesSince(cursor)`; `runs.updated_at` is strictly monotonic (computed
@@ -75,11 +76,17 @@ processes).
 
 The dashboard can't subscribe to in-process events — runs happen in another process — so
 `EventHub` polls `getChangesSince` only while at least one `/api/events` client is
-connected, seeding its cursor from the current max. It emits `run.updated`,
+connected, seeding its cursor from the current max (`latestCursor`), so stored history is never replayed. It emits `run.updated`,
 `invocation.created`, and `run_event.created` with monotonically increasing event ids and
 a 15-second heartbeat.
 
-Two endpoints read across runs. `GET /api/invocations` searches every stored request (`method`,
+`GET /api/runs` pages the history (`agent`, `status`, `scenario`, `batch`, `limit`, `offset`), searches
+the run ID, scenario and agent with `q`, and returns the unpaginated total. `until` (epoch ms) leaves
+out runs started later, which keeps the UI's later pages still while new runs arrive; only its first
+page reloads on live updates. `GET /api/agents` returns the latest run of every agent and
+`GET /api/totals` the whole-history counts shown in the sidebar.
+
+Two more endpoints read across runs. `GET /api/invocations` searches every stored request (`method`,
 `status`, `server`, `tool`, `q`, `limit`, `offset`) and returns the unpaginated total.
 `GET /api/stats` aggregates runs, tools, servers and agents, optionally for the last `days`
 calendar days. The UI asks again, at most once per second, when an SSE event arrives.

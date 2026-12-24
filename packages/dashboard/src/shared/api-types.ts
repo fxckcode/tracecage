@@ -8,6 +8,7 @@ import type {
   StoredInvocation,
   StoredWorkspaceDiff,
   TraceStats,
+  TraceTotals,
 } from "@tracecage/core";
 
 export interface RunWithSummary {
@@ -17,7 +18,16 @@ export interface RunWithSummary {
 
 export interface RunsResponse {
   runs: RunWithSummary[];
+  /** Matches before pagination. */
+  total: number;
 }
+
+export interface AgentsResponse {
+  /** The most recent run of each agent, over the whole history. */
+  agents: Run[];
+}
+
+export type TotalsResponse = TraceTotals;
 
 export interface RunDetailResponse {
   run: Run;

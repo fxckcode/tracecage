@@ -37,6 +37,7 @@ export {
   summarizeInvocations,
   type SearchInvocationsOptions,
   type TraceStats,
+  type TraceTotals,
   type McpInvocation as StoredInvocation,
   type RunStatus as StoredRunStatus,
   type WorkspaceDiff as StoredWorkspaceDiff,

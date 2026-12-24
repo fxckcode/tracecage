@@ -1,23 +1,21 @@
-import type { Run, StoredRunStatus } from "@tracecage/core";
+import type { Run, RunSummary } from "@tracecage/core";
+import type { RunWithSummary } from "../../shared/api-types.js";
 
-export interface RunQuery {
-  agent?: string;
-  status?: StoredRunStatus | "";
-  search?: string;
-}
-
-/** Client-side filter, also applied to rows that arrive over SSE. */
-export function filterRuns(runs: Run[], { agent, status, search }: RunQuery): Run[] {
-  const needle = search?.trim().toLowerCase();
-  return runs.filter(
-    (run) =>
-      (!agent || run.agent === agent) &&
-      (!status || run.status === status) &&
-      (!needle ||
-        [run.id, run.scenarioName, run.agent].some((field) =>
-          field.toLowerCase().includes(needle),
-        )),
-  );
+/**
+ * Updates the rows of a page with what arrived over SSE. The server decides which runs a page
+ * holds, so nothing is added, removed or reordered here.
+ */
+export function applyLiveRuns(
+  rows: RunWithSummary[],
+  runs: Run[],
+  summaries: Record<string, RunSummary>,
+): RunWithSummary[] {
+  const live = new Map(runs.map((run) => [run.id, run]));
+  return rows.map((row) => {
+    const run = live.get(row.run.id);
+    if (!run || run.updatedAt < row.run.updatedAt) return row;
+    return { run, summary: summaries[run.id] ?? row.summary };
+  });
 }
 
 /** The most recent run of each agent, in alphabetical order. */
