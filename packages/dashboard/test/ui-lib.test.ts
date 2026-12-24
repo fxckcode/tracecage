@@ -114,6 +114,62 @@ describe("applySseEvent", () => {
     });
     expect(state.events.r1).toHaveLength(1);
   });
+
+  test("deduplicates repeated events, ignores stale run updates, and tracks reconnects", () => {
+    const summary = {
+      protocolRequestCount: 1,
+      protocolErrorCount: 0,
+      transportErrorCount: 0,
+      jsonRpcErrorCount: 0,
+      toolCallCount: 1,
+      failedToolCallCount: 0,
+      toolsInvoked: ["echo"],
+      avgToolLatencyMs: 10,
+      p95ToolLatencyMs: 10,
+      durationMs: 50,
+    };
+    let state = emptyUiState;
+    const finished = run({ id: "r1", status: "success", finishedAt: 200, updatedAt: 200 });
+    state = applySseEvent(state, {
+      event: "run.updated",
+      data: { run: finished, summary },
+    });
+    // Exact duplicate must return the same reference.
+    expect(
+      applySseEvent(state, {
+        event: "run.updated",
+        data: { run: { ...finished }, summary: { ...summary, toolsInvoked: ["echo"] } },
+      }),
+    ).toBe(state);
+    // Older updatedAt must not downgrade a newer run.
+    expect(
+      applySseEvent(state, {
+        event: "run.updated",
+        data: { run: run({ id: "r1", status: "running", updatedAt: 100 }), summary },
+      }),
+    ).toBe(state);
+    // Duplicate invocation and event return the exact same state reference.
+    const inv = invocation(5);
+    state = applySseEvent(state, { event: "invocation.created", data: inv });
+    expect(applySseEvent(state, { event: "invocation.created", data: { ...inv } })).toBe(state);
+    const ev = { id: 7, runId: "r1", type: "stdout", message: "m", data: null, createdAt: 1 };
+    state = applySseEvent(state, { event: "run_event.created", data: ev });
+    expect(applySseEvent(state, { event: "run_event.created", data: { ...ev } })).toBe(state);
+
+    // First ready is initial connect (reconnects stays 0); subsequent ready increments reconnects.
+    const cursor = { runsUpdatedAt: 200, invocationId: 5, eventId: 7 };
+    state = applySseEvent(state, { event: "ready", data: { cursor } });
+    expect(state.reconnects).toBe(0);
+    state = applySseEvent(state, { event: "ready", data: { cursor } });
+    expect(state.reconnects).toBe(1);
+    // A first ready after an error also counts as a reconnect.
+    const recovered = applySseEvent(emptyUiState, {
+      event: "ready",
+      data: { cursor },
+      reconnected: true,
+    });
+    expect(recovered.reconnects).toBe(1);
+  });
 });
 
 describe("splitUnifiedDiff", () => {

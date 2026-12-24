@@ -1,26 +1,23 @@
-import type { BatchInfo, StoredInvocation, StoredWorkspaceDiff } from "@tracecage/core";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import type { BatchEntry } from "../shared/api-types.js";
 import { api } from "./api.js";
 import { AgentTile, DiffView, InvocationList, StatusText } from "./components.js";
-import { runHref } from "./hooks.js";
+import { runHref, useLiveQuery } from "./hooks.js";
 import { buildComparisonMatrix } from "./lib/compare.js";
+import {
+  BatchComparisonController,
+  type BatchViewState,
+  type InspectorSnapshot,
+} from "./lib/comparison-live.js";
 import { type UiState, formatStarted } from "./lib/state.js";
 
-export function BatchesList() {
-  const [batches, setBatches] = useState<BatchInfo[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    api
-      .listBatches()
-      .then((r) => !cancelled && setBatches(r.batches))
-      .catch((e) => !cancelled && setError(String(e)));
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+export function BatchesList({ live }: { live: UiState }) {
+  const signal = `${live.reconnects}:${live.runs
+    .filter((r) => r.batchId)
+    .map((r) => `${r.id}@${r.updatedAt}`)
+    .join(",")}`;
+  const { data, error } = useLiveQuery("batches", () => api.listBatches(), signal);
+  const batches = data?.batches ?? null;
 
   return (
     <section aria-label="Comparisons" className="page">
@@ -89,32 +86,8 @@ export function BatchesList() {
 }
 
 /** One inspector column: a run's invocations and diff for side-by-side view. */
-function Inspector({ entry, live }: { entry: BatchEntry; live: UiState }) {
-  const runId = entry.run.id;
-  const [invocations, setInvocations] = useState<StoredInvocation[]>([]);
-  const [diff, setDiff] = useState<StoredWorkspaceDiff | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    setInvocations([]);
-    setDiff(null);
-    Promise.all([api.listInvocations(runId), api.getDiff(runId)])
-      .then(([inv, d]) => {
-        if (cancelled) return;
-        setInvocations(inv.invocations);
-        setDiff(d.diff);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [runId]);
-
-  const shownInvocations = useMemo(() => {
-    const seen = new Map(invocations.map((i) => [i.id, i]));
-    for (const i of live.invocations[runId] ?? []) seen.set(i.id, i);
-    return [...seen.values()].sort((a, b) => a.createdAt - b.createdAt || a.id - b.id);
-  }, [invocations, live.invocations, runId]);
+function InspectorView({ entry, inspector }: { entry: BatchEntry; inspector: InspectorSnapshot }) {
+  const { invocations, diff } = inspector;
 
   return (
     <div className="card inspector">
@@ -122,68 +95,61 @@ function Inspector({ entry, live }: { entry: BatchEntry; live: UiState }) {
         <AgentTile agent={entry.run.agent} />
         <h3>{entry.run.agent}</h3>
         <StatusText run={entry.run} />
-        <a className="button push" href={runHref(runId)}>
+        <a className="button push" href={runHref(entry.run.id)}>
           Open run
         </a>
       </header>
-      <InvocationList invocations={shownInvocations} />
+      {invocations.error && (
+        <p role="alert" className="error-text">
+          MCP requests could not be loaded: {invocations.error}
+        </p>
+      )}
+      {invocations.error && invocations.data.length === 0 ? null : !invocations.loaded &&
+        invocations.data.length === 0 ? (
+        <p className="empty">Loading MCP requests…</p>
+      ) : (
+        <InvocationList invocations={invocations.data} />
+      )}
       <h4>Workspace diff</h4>
-      <DiffView diff={diff} />
+      {diff.error && (
+        <p role="alert" className="error-text">
+          Workspace diff could not be loaded: {diff.error}
+        </p>
+      )}
+      {diff.error && !diff.data ? null : !diff.loaded ? (
+        <p className="empty">Loading workspace diff…</p>
+      ) : (
+        <DiffView diff={diff.data} />
+      )}
     </div>
   );
 }
 
-export function BatchDetail({ batchId, live }: { batchId: string; live: UiState }) {
-  const [entries, setEntries] = useState<BatchEntry[] | null>(null);
-  const [scenario, setScenario] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [left, setLeft] = useState(0);
-  const [right, setRight] = useState(1);
-
-  useEffect(() => {
-    let cancelled = false;
-    api
-      .getBatch(batchId)
-      .then((r) => {
-        if (cancelled) return;
-        setEntries(r.entries);
-        setScenario(r.scenarioName);
-      })
-      .catch((e) => !cancelled && setError(String(e)));
-    return () => {
-      cancelled = true;
-    };
-  }, [batchId]);
-
-  // Apply live run.updated events for members of this batch.
-  const shown = useMemo(() => {
-    if (!entries) return null;
-    return entries
-      .map((entry) => {
-        const liveRun = live.runs.find((r) => r.id === entry.run.id && r.batchId === batchId);
-        const liveSummary = live.summaries[entry.run.id];
-        return liveRun || liveSummary
-          ? { ...entry, run: liveRun ?? entry.run, summary: liveSummary ?? entry.summary }
-          : entry;
-      })
-      .sort((a, b) => a.run.startedAt - b.run.startedAt);
-  }, [entries, live.runs, live.summaries, batchId]);
-
-  if (error)
+export function BatchDetailView({
+  batchId,
+  state,
+  onSelectLeft,
+  onSelectRight,
+}: {
+  batchId: string;
+  state: BatchViewState;
+  onSelectLeft: (runId: string) => void;
+  onSelectRight: (runId: string) => void;
+}) {
+  if (state.error && !state.entries)
     return (
       <section className="blank">
         <h1>The comparison could not be loaded</h1>
         <p role="alert" className="mono error-text">
-          {error}
+          {state.error}
         </p>
       </section>
     );
-  if (!shown) return <p className="blank muted">Loading comparison</p>;
+  if (!state.entries) return <p className="blank muted">Loading comparison</p>;
 
+  const shown = state.entries;
   const rows = buildComparisonMatrix(shown);
-  const clamp = (i: number) => Math.max(0, Math.min(i, shown.length - 1));
-  const leftEntry = shown[clamp(left)];
-  const rightEntry = shown[clamp(right === left ? (left + 1) % shown.length : right)];
+  const { leftEntry, rightEntry, leftInspector, rightInspector } = state;
 
   return (
     <section aria-label="Batch comparison" className="page">
@@ -194,9 +160,15 @@ export function BatchDetail({ batchId, live }: { batchId: string; live: UiState 
         <span className="muted" aria-hidden="true">
           /
         </span>
-        <h1>{scenario}</h1>
+        <h1>{state.scenarioName}</h1>
         <span className="muted mono">batch {batchId.slice(0, 8)}</span>
       </div>
+
+      {state.error && (
+        <p role="alert" className="error-text">
+          Comparison refresh failed: {state.error}
+        </p>
+      )}
 
       <div className="card table-wrap">
         <table className="matrix">
@@ -239,30 +211,80 @@ export function BatchDetail({ batchId, live }: { batchId: string; live: UiState 
 
       <h2>Side by side</h2>
       <div className="toolbar">
-        {(
-          [
-            ["left", left, setLeft],
-            ["right", right, setRight],
-          ] as const
-        ).map(([side, value, set]) => (
-          <select
-            key={side}
-            aria-label={`${side} agent`}
-            value={value}
-            onChange={(e) => set(Number(e.target.value))}
-          >
-            {shown.map((e, i) => (
-              <option key={e.run.id} value={i}>
+        <select
+          aria-label="left agent"
+          value={leftEntry?.run.id ?? ""}
+          onChange={(e) => onSelectLeft(e.target.value)}
+        >
+          {shown.map((e) => (
+            <option key={e.run.id} value={e.run.id}>
+              {e.run.agent}
+            </option>
+          ))}
+        </select>
+        <select
+          aria-label="right agent"
+          value={rightEntry?.run.id ?? ""}
+          disabled={shown.length < 2}
+          onChange={(e) => onSelectRight(e.target.value)}
+        >
+          {shown.length < 2 ? (
+            <option value="">Waiting for second agent</option>
+          ) : (
+            shown.map((e) => (
+              <option key={e.run.id} value={e.run.id}>
                 {e.run.agent}
               </option>
-            ))}
-          </select>
-        ))}
+            ))
+          )}
+        </select>
       </div>
       <div className="compare-grid">
-        {leftEntry && <Inspector entry={leftEntry} live={live} />}
-        {rightEntry && <Inspector entry={rightEntry} live={live} />}
+        {leftEntry && leftInspector && (
+          <InspectorView entry={leftEntry} inspector={leftInspector} />
+        )}
+        {rightEntry && rightInspector && (
+          <InspectorView entry={rightEntry} inspector={rightInspector} />
+        )}
       </div>
     </section>
+  );
+}
+
+const LOADING_BATCH_STATE: BatchViewState = {
+  scenarioName: "",
+  entries: null,
+  error: null,
+  leftEntry: undefined,
+  rightEntry: undefined,
+  leftInspector: null,
+  rightInspector: null,
+};
+
+export function BatchDetail({ batchId, live }: { batchId: string; live: UiState }) {
+  const [, setVersion] = useState(0);
+  const [controller, setController] = useState<BatchComparisonController | null>(null);
+
+  useEffect(() => {
+    const next = new BatchComparisonController(batchId, api, () => setVersion((v) => v + 1));
+    setController(next);
+    return () => {
+      next.dispose();
+    };
+  }, [batchId]);
+
+  useEffect(() => {
+    controller?.sync(live);
+  }, [controller, live]);
+
+  const state = controller ? controller.getSnapshot(live) : LOADING_BATCH_STATE;
+
+  return (
+    <BatchDetailView
+      batchId={batchId}
+      state={state}
+      onSelectLeft={(runId) => controller?.setLeft(runId, live)}
+      onSelectRight={(runId) => controller?.setRight(runId, live)}
+    />
   );
 }

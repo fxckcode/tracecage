@@ -58,6 +58,7 @@ export function RunDetail({
   const [invocations, setInvocations] = useState<StoredInvocation[]>([]);
   const [events, setEvents] = useState<RunEvent[]>([]);
   const [diff, setDiff] = useState<StoredWorkspaceDiff | null>(null);
+  const [diffError, setDiffError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const [picked, setPicked] = useState(initialSpan);
@@ -68,6 +69,7 @@ export function RunDetail({
   const [showDetail, setShowDetail] = useState(initialSpan !== undefined);
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reconcile on SSE reconnect
   useEffect(() => {
     let cancelled = false;
     Promise.all([api.getRun(runId), api.listInvocations(runId), api.listEvents(runId)])
@@ -76,16 +78,19 @@ export function RunDetail({
         setRun(detail.run);
         setInvocations(inv.invocations);
         setEvents(ev.events);
+        setError(null);
       })
       .catch((e) => !cancelled && setError(e instanceof Error ? e.message : String(e)));
     return () => {
       cancelled = true;
     };
-  }, [runId]);
+  }, [runId, live.reconnects]);
 
-  // Merge live updates for the open run.
-  const shownRun = live.runs.find((r) => r.id === runId) ?? run;
+  // Merge live updates for the open run (newer updatedAt wins).
+  const liveRun = live.runs.find((r) => r.id === runId);
+  const shownRun = liveRun && (!run || liveRun.updatedAt >= run.updatedAt) ? liveRun : run;
   const finishedAt = shownRun?.finishedAt ?? null;
+  const updatedAt = shownRun?.updatedAt ?? 0;
   const liveInvocations = live.invocations[runId];
   const liveEvents = live.events[runId];
   const shownInvocations = useMemo(
@@ -94,18 +99,22 @@ export function RunDetail({
   );
   const shownEvents = useMemo(() => mergeById(events, liveEvents), [events, liveEvents]);
 
-  // The diff has no SSE event and is stored when the run ends, so read it again then.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: finishedAt is the refresh signal
+  // The diff has no SSE event and is stored when the run ends, so read it again on update/reconnect.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: finishedAt, updatedAt, and reconnects are refresh signals
   useEffect(() => {
     let cancelled = false;
     api
       .getDiff(runId)
-      .then((d) => !cancelled && setDiff(d.diff))
-      .catch(() => {});
+      .then((d) => {
+        if (cancelled) return;
+        setDiff(d.diff);
+        setDiffError(null);
+      })
+      .catch((e) => !cancelled && setDiffError(e instanceof Error ? e.message : String(e)));
     return () => {
       cancelled = true;
     };
-  }, [runId, finishedAt]);
+  }, [runId, finishedAt, updatedAt, live.reconnects]);
 
   const now = useNow(shownRun?.status === "running");
   const stats = useMemo(() => traceStats(shownInvocations), [shownInvocations]);
@@ -124,7 +133,11 @@ export function RunDetail({
 
   const root = buildTrace(shownRun, shownInvocations, { filter, groupBy, now });
   const rows = flattenTrace(root, collapsed);
-  const diffText = diff ? `+${diff.filesAdded} ~${diff.filesModified} -${diff.filesDeleted}` : "—";
+  const diffText = diff
+    ? `+${diff.filesAdded} ~${diff.filesModified} -${diff.filesDeleted}`
+    : diffError
+      ? "error"
+      : "—";
   if (diff && filter === "all") {
     const span: Span = {
       id: DIFF_SPAN_ID,
@@ -261,6 +274,7 @@ export function RunDetail({
               inv={span.invocation}
               run={shownRun}
               siblings={shownInvocations}
+              live={live}
             />
           ) : span.kind === "server" ? (
             <ServerDetail span={span} invocations={shownInvocations} />
@@ -276,6 +290,7 @@ export function RunDetail({
               invocations={shownInvocations}
               events={shownEvents}
               diff={diff}
+              diffError={diffError}
             />
           )}
         </div>

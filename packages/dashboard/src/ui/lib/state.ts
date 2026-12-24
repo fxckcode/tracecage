@@ -7,13 +7,62 @@ export interface UiState {
   summaries: Record<string, RunSummary>;
   invocations: Record<string, StoredInvocation[]>;
   events: Record<string, RunEvent[]>;
+  /** Number of `ready` events received on /api/events. */
+  readyCount: number;
+  /** Incremented whenever /api/events reconnects or recovers after an error. */
+  reconnects: number;
 }
 
-export const emptyUiState: UiState = { runs: [], summaries: {}, invocations: {}, events: {} };
+export const emptyUiState: UiState = {
+  runs: [],
+  summaries: {},
+  invocations: {},
+  events: {},
+  readyCount: 0,
+  reconnects: 0,
+};
 
-export interface LiveEvent<K extends SseEventName = SseEventName> {
-  event: K;
-  data: SseEventMap[K];
+export type LiveEvent =
+  | { event: "ready"; data: SseEventMap["ready"]; reconnected?: boolean }
+  | {
+      [K in Exclude<SseEventName, "ready">]: { event: K; data: SseEventMap[K] };
+    }[Exclude<SseEventName, "ready">];
+
+function sameRun(a: Run, b: Run): boolean {
+  return (
+    a.id === b.id &&
+    a.batchId === b.batchId &&
+    a.agent === b.agent &&
+    a.agentVersion === b.agentVersion &&
+    a.scenarioName === b.scenarioName &&
+    a.prompt === b.prompt &&
+    a.status === b.status &&
+    a.errorClass === b.errorClass &&
+    a.errorMessage === b.errorMessage &&
+    a.startedAt === b.startedAt &&
+    a.finishedAt === b.finishedAt &&
+    a.updatedAt === b.updatedAt &&
+    a.exitCode === b.exitCode &&
+    a.workspaceSrc === b.workspaceSrc
+  );
+}
+
+function sameSummary(a: RunSummary | undefined, b: RunSummary | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.protocolRequestCount === b.protocolRequestCount &&
+    a.protocolErrorCount === b.protocolErrorCount &&
+    a.transportErrorCount === b.transportErrorCount &&
+    a.jsonRpcErrorCount === b.jsonRpcErrorCount &&
+    a.toolCallCount === b.toolCallCount &&
+    a.failedToolCallCount === b.failedToolCallCount &&
+    a.avgToolLatencyMs === b.avgToolLatencyMs &&
+    a.p95ToolLatencyMs === b.p95ToolLatencyMs &&
+    a.durationMs === b.durationMs &&
+    a.toolsInvoked?.length === b.toolsInvoked?.length &&
+    (a.toolsInvoked ?? []).every((tool, i) => tool === b.toolsInvoked?.[i])
+  );
 }
 
 function upsertRun(runs: Run[], run: Run): Run[] {
@@ -30,10 +79,28 @@ function appendById<T extends { id: number }>(list: T[] | undefined, item: T): T
 }
 
 /** Pure reducer applied to each SSE event; safe to test without a DOM. */
-export function applySseEvent(state: UiState, { event, data }: LiveEvent): UiState {
-  switch (event) {
+export function applySseEvent(state: UiState, message: LiveEvent): UiState {
+  switch (message.event) {
+    case "ready": {
+      const reconnected = Boolean(message.reconnected) || state.readyCount > 0;
+      return {
+        ...state,
+        readyCount: state.readyCount + 1,
+        reconnects: state.reconnects + (reconnected ? 1 : 0),
+      };
+    }
     case "run.updated": {
-      const { run, summary } = data as SseEventMap["run.updated"];
+      const { run, summary } = message.data;
+      const existing = state.runs.find((r) => r.id === run.id);
+      if (existing) {
+        const isStale =
+          run.updatedAt < existing.updatedAt &&
+          !(existing.status === "running" && run.status !== "running");
+        if (isStale) return state;
+        if (sameRun(existing, run) && sameSummary(state.summaries[run.id], summary)) {
+          return state;
+        }
+      }
       return {
         ...state,
         runs: upsertRun(state.runs, run),
@@ -41,20 +108,26 @@ export function applySseEvent(state: UiState, { event, data }: LiveEvent): UiSta
       };
     }
     case "invocation.created": {
-      const inv = data as SseEventMap["invocation.created"];
+      const inv = message.data;
+      const prev = state.invocations[inv.runId];
+      const next = appendById(prev, inv);
+      if (next === prev) return state;
       return {
         ...state,
         invocations: {
           ...state.invocations,
-          [inv.runId]: appendById(state.invocations[inv.runId], inv),
+          [inv.runId]: next,
         },
       };
     }
     case "run_event.created": {
-      const ev = data as SseEventMap["run_event.created"];
+      const ev = message.data;
+      const prev = state.events[ev.runId];
+      const next = appendById(prev, ev);
+      if (next === prev) return state;
       return {
         ...state,
-        events: { ...state.events, [ev.runId]: appendById(state.events[ev.runId], ev) },
+        events: { ...state.events, [ev.runId]: next },
       };
     }
     default:

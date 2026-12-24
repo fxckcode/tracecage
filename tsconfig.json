@@ -6,5 +6,5 @@
     }
   },
   "include": ["packages/*/src", "packages/*/test", "packages/*/tests"],
-  "exclude": ["packages/dashboard/src/ui"]
+  "exclude": ["packages/dashboard/src/ui", "packages/dashboard/test/*.tsx"]
 }
