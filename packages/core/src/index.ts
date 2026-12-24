@@ -47,3 +47,4 @@ export {
   FileTraceSink,
   traceHome,
 } from "./trace.js";
+export { type RedactionOptions, REDACTED, redact } from "./redact.js";
