@@ -1,13 +1,13 @@
 :root {
   color-scheme: dark;
-  --bg: #101924;
-  --bg-alt: #192634;
-  --border: #394859;
-  --fg: #f5f5eb;
-  --muted: #acbbca;
-  --signal: #cafa68;
-  --red: #ff9286;
-  --amber: #ffcc76;
+  --bg: #121212;
+  --bg-alt: #1b1b1b;
+  --border: #343434;
+  --fg: #e4e4e2;
+  --muted: #9c9c9c;
+  --signal: #b5c286;
+  --red: #cf8779;
+  --amber: #cdae74;
 }
 
 * {

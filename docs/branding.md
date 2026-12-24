@@ -23,14 +23,16 @@ The SVG lettering is outlined and needs no external fonts.
 
 | Color | Hex | Use |
 | --- | --- | --- |
-| Ink | `#101924` | Background, text on signal |
-| Surface | `#192634` | Cards and controls |
-| Paper | `#F5F5EB` | Primary text |
-| Signal | `#CAFA68` | Trace, active navigation, focus and success |
-| Mist | `#ACBBCA` | Secondary text on dark surfaces |
-| Rule | `#394859` | Decorative dividers |
-| Warning | `#FFCC76` | No call or reconnecting |
-| Error | `#FF9286` | Failures |
+| Ink | `#121212` | Background, text on signal |
+| Surface | `#1B1B1B` | Cards and controls |
+| Paper | `#E4E4E2` | Primary text |
+| Signal | `#B5C286` | Trace, active navigation, focus and success |
+| Mist | `#9C9C9C` | Secondary text on dark surfaces |
+| Rule | `#343434` | Decorative dividers |
+| Warning | `#CDAE74` | No call or reconnecting |
+| Error | `#CF8779` | Failures |
+
+The palette is deliberately muted: neutral charcoal surfaces and one sage accent.
 
 Never use signal text on paper. Pair state colors with labels.
 The local dashboard loads its assets locally, without a font or image CDN.
