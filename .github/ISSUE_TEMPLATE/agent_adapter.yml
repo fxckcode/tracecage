@@ -1,0 +1,27 @@
+name: CLI agent adapter
+description: Request or propose support for a CLI coding agent
+title: "adapter: "
+body:
+  - type: input
+    id: agent
+    attributes:
+      label: Agent name and project URL
+    validations:
+      required: true
+  - type: textarea
+    id: use_case
+    attributes:
+      label: Use case and proposed integration
+    validations:
+      required: true
+  - type: textarea
+    id: technical
+    attributes:
+      label: Authentication, configuration, MCP and platform details
+      description: Include relevant documentation links. Never share credentials.
+    validations:
+      required: true
+  - type: textarea
+    id: testing
+    attributes:
+      label: Testing approach and additional context
