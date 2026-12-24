@@ -1,0 +1,31 @@
+name: Bug report
+description: Report a reproducible problem
+title: "bug: "
+body:
+  - type: markdown
+    attributes:
+      value: "For vulnerabilities, do not file a public issue; see SECURITY.md. Remove secrets and private traces from reports."
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened?
+      description: Describe actual and expected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Version, OS, Bun and Docker versions
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant sanitized logs
+      render: shell
