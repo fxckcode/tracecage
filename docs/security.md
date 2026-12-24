@@ -57,6 +57,14 @@ redaction:
 
 `tracecage run --unredacted` turns masking off for debugging and prints a warning.
 
+## Local trace removal
+
+`tracecage remove <run-id>` deletes one finished run's local SQLite rows and its artifact
+directory under `TRACECAGE_HOME` after an exact-id confirmation. It does not touch agent auth
+volumes, source workspaces, other batch members, or remote systems. This is ordinary local
+deletion, not secure erasure: copies, backups, filesystem remnants, remote model/MCP/telemetry
+data, and side effects already caused by the run can remain.
+
 ## Telemetry
 
 ```yaml

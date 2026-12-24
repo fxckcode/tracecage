@@ -129,7 +129,24 @@ bun run tracecage dashboard            # http://127.0.0.1:4319
 | `tracecage run [--config f] [--agents a,b] [--concurrency n] [--unredacted]` | Run a scenario; `--agents` runs a comparison batch |
 | `tracecage dashboard [--port] [--host]` | Local observability UI (runs, invocations, diffs, logs, batches) |
 | `tracecage diff <run-id>` | Inspect a run's workspace changes |
+| `tracecage remove <run-id> [--yes]` | Preview and remove one finished trace after explicit confirmation |
 | `tracecage doctor` | Verify Bun + Docker prerequisites |
+
+### Removing one trace
+
+`tracecage remove <run-id>` first prints the run, its counts, batch membership and artifact
+path, then asks you to type the run id before anything is deleted. Scripts can make the same
+explicit decision with `--yes`. Unknown ids, runs still marked `running`, and source workspaces
+inside their own artifact directory are refused.
+
+The command removes only that run's SQLite rows and `$TRACECAGE_HOME/runs/<run-id>`. Other
+batch members, agent auth volumes and the source workspace are preserved. If either step
+fails, the partial failure is reported and rerunning the same command safely completes what
+remains.
+
+Limits: removal is local-only. It cannot undo remote side effects or delete data already sent
+to a model, MCP server or telemetry collector, and it is ordinary deletion rather than a
+secure-erasure guarantee (copies, backups or filesystem remnants may still exist).
 
 The `tracecage` script is a Bun workspace script — `bun run tracecage ...` from the repo
 root (or `bun link` `packages/cli` if you want a global `tracecage`).
