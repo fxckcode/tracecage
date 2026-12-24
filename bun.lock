@@ -38,7 +38,10 @@
       "version": "0.0.0",
       "dependencies": {
         "@modelcontextprotocol/sdk": "1.32.3",
-        "@tracecage/core": "*",
+        "@tracecage/core": "workspace:*",
+      },
+      "devDependencies": {
+        "zod": "^3.23.8",
       },
     },
   },
