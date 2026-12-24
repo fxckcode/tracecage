@@ -1,7 +1,8 @@
 /**
  * Reference MCP server over Streamable HTTP (`ref-http`), stateless mode.
  * Run: `bun fixtures/mcp/http-server.ts --port 0`
- * Prints the listening URL to stderr once ready.
+ * Prints the listening URL to stderr once ready. Binds to loopback; pass `--host 0.0.0.0` on a
+ * Linux Docker engine so the sandbox can reach it (this also exposes it to your network).
  */
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
@@ -29,5 +30,7 @@ async function serve(request: Request): Promise<Response> {
   return transport.handleRequest(request);
 }
 
-const http = Bun.serve({ port, hostname: "127.0.0.1", fetch: serve });
-console.error(`tracecage ref-http server ready on http://127.0.0.1:${http.port}/mcp`);
+const hostFlag = process.argv.indexOf("--host");
+const hostname = hostFlag >= 0 ? String(process.argv[hostFlag + 1]) : "127.0.0.1";
+const http = Bun.serve({ port, hostname, fetch: serve });
+console.error(`tracecage ref-http server ready on http://${hostname}:${http.port}/mcp`);

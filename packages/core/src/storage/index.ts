@@ -666,21 +666,18 @@ export class TraceStore {
     const empty = () => ({ running: 0, success: 0, error: 0, no_mcp_called: 0 });
     const runs = empty();
     const days = new Map<string, Record<RunStatus, number>>();
-    const counts = this.stmt(
+    // Use the same local timezone as JavaScript; SQLite's localtime can use a
+    // different system timezone, notably on Windows or when TZ is configured.
+    const rows = this.stmt(
       "SELECT started_at, status FROM runs WHERE started_at >= ? ORDER BY started_at",
     ).all(since) as { started_at: number; status: RunStatus }[];
-    const localDay = (epochMs: number) => {
-      const d = new Date(epochMs);
-      const mm = String(d.getMonth() + 1).padStart(2, "0");
-      const dd = String(d.getDate()).padStart(2, "0");
-      return `${d.getFullYear()}-${mm}-${dd}`;
-    };
-    for (const { started_at: startedAt, status } of counts) {
-      const day = localDay(startedAt);
+    for (const { started_at, status } of rows) {
+      const date = new Date(started_at);
+      const day = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
       const entry = days.get(day) ?? empty();
-      entry[status] += 1;
+      entry[status]++;
       days.set(day, entry);
-      runs[status] += 1;
+      runs[status]++;
     }
 
     // Servers come from every method: one that was only listed is still in use.

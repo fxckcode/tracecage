@@ -72,6 +72,7 @@ servers (`echo`, `fail_tool`, `slow_tool` over stdio + Streamable HTTP) — star
 fixture, then run one agent or a batch:
 
 ```bash
+# On a Linux Docker engine add --host 0.0.0.0 (Docker Desktop needs no flag).
 bun fixtures/mcp/http-server.ts --port 8787 &
 bun run tracecage run --config fixtures/tracecage.yaml --agents claude
 # or compare several agents side by side:

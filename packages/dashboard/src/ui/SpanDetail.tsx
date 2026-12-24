@@ -327,7 +327,7 @@ export function RunOverview({
             {run.status === "running" && invocations.length === 0 && (
               <div className="notice">
                 <strong>Waiting for MCP activity</strong>
-                <span>The gateway log is read when the run finishes.</span>
+                <span>Calls appear here as the agent gets each response.</span>
               </div>
             )}
             <Card title="Prompt">

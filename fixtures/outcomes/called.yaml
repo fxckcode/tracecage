@@ -1,0 +1,11 @@
+version: 1
+name: outcome-called
+agents: [claude]
+workspace: ../workspace
+prompt: "Call the echo tool on ref-stdio with text \"hello from tracecage\". Then append \"fixture change\" to src/hello.txt."
+timeout_seconds: 300
+mcp_servers:
+  - name: ref-stdio
+    transport: stdio
+    command: node
+    args: ["./mcp/stdio-server.mjs"]

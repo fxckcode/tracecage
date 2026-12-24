@@ -180,9 +180,7 @@ export function CallsList({
       {data && data.invocations.length === 0 ? (
         <div className="blank card">
           <h2>{filtered ? "No matching calls" : "No MCP calls yet"}</h2>
-          {!filtered && (
-            <p className="muted">Requests are stored when the run that made them finishes.</p>
-          )}
+          {!filtered && <p className="muted">Requests appear here as running agents make them.</p>}
         </div>
       ) : (
         data && (

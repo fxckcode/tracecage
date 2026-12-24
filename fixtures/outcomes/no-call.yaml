@@ -1,0 +1,11 @@
+version: 1
+name: outcome-no-call
+agents: [claude]
+workspace: ../workspace
+prompt: "Inspect the tools available on ref-stdio, but do not call any tool. Summarize their names."
+timeout_seconds: 300
+mcp_servers:
+  - name: ref-stdio
+    transport: stdio
+    command: node
+    args: ["./mcp/stdio-server.mjs"]

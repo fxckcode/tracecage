@@ -10,22 +10,31 @@ function serve(handle: (request: Request) => Promise<Response>) {
   return { url: `http://host.docker.internal:${server.port}`, stop: () => server.stop(true) };
 }
 
-export function anthropicModel(tools: string[]) {
+export type ScriptedTool = string | { name: string; input?: unknown };
+
+function toolSpec(tool: ScriptedTool | undefined) {
+  return typeof tool === "string" || tool === undefined
+    ? { name: tool, input: { text: "hello" } }
+    : { name: tool.name, input: tool.input ?? { text: "hello" } };
+}
+
+export function anthropicModel(tools: ScriptedTool[], observe?: (body: unknown) => void) {
   return serve(async (request) => {
     if (!new URL(request.url).pathname.endsWith("/v1/messages")) return Response.json({});
     const body = (await request.json()) as {
       tools?: { name: string }[];
       messages: { content: unknown }[];
     };
+    observe?.(body);
     const done = JSON.stringify(body.messages).split('"type":"tool_result"').length - 1;
     const offered = new Set((body.tools ?? []).map((t) => t.name));
-    const next = tools[done];
-    const use = next !== undefined && offered.has(next);
+    const next = toolSpec(tools[done]);
+    const use = next.name !== undefined && offered.has(next.name);
     const block = use
-      ? { type: "tool_use", id: `toolu_${done}`, name: next, input: {} }
+      ? { type: "tool_use", id: `toolu_${done}`, name: next.name, input: {} }
       : { type: "text", text: "" };
     const delta = use
-      ? { type: "input_json_delta", partial_json: JSON.stringify({ text: "hello" }) }
+      ? { type: "input_json_delta", partial_json: JSON.stringify(next.input) }
       : { type: "text_delta", text: "done" };
     return sse([
       [
@@ -60,10 +69,14 @@ export function anthropicModel(tools: string[]) {
 }
 
 /** OpenAI Responses API, as used by Codex. */
-export function responsesModel(tools: { namespace: string; name: string }[]) {
+export function responsesModel(
+  tools: { namespace: string; name: string }[],
+  observe?: (body: unknown) => void,
+) {
   return serve(async (request) => {
     if (!new URL(request.url).pathname.endsWith("/responses")) return Response.json({});
     const body = (await request.json()) as { input: { type?: string }[]; tools?: unknown };
+    observe?.(body);
     const done = body.input.filter((item) => item.type === "function_call_output").length;
     const next = tools[done];
     const item = next
@@ -85,18 +98,19 @@ export function responsesModel(tools: { namespace: string; name: string }[]) {
 }
 
 /** OpenAI Chat Completions API, as used by OpenCode's compatible provider. */
-export function chatModel(tools: string[]) {
+export function chatModel(tools: ScriptedTool[], observe?: (body: unknown) => void) {
   return serve(async (request) => {
     if (!new URL(request.url).pathname.endsWith("/chat/completions")) return Response.json({});
     const body = (await request.json()) as {
       messages: { role: string }[];
       tools?: { function: { name: string } }[];
     };
+    observe?.(body);
     const done = body.messages.filter((m) => m.role === "tool").length;
     const offered = new Set((body.tools ?? []).map((t) => t.function.name));
-    const next = tools[done];
+    const next = toolSpec(tools[done]);
     const delta =
-      next !== undefined && offered.has(next)
+      next.name !== undefined && offered.has(next.name)
         ? {
             role: "assistant",
             tool_calls: [
@@ -104,7 +118,7 @@ export function chatModel(tools: string[]) {
                 index: 0,
                 id: `call_${done}`,
                 type: "function",
-                function: { name: next, arguments: JSON.stringify({ text: "hello" }) },
+                function: { name: next.name, arguments: JSON.stringify(next.input) },
               },
             ],
           }
