@@ -10,7 +10,7 @@ local SQLite trace store that the dashboard reads live.
 | --- | --- |
 | `packages/core` | Config schema (`tracecage.yaml`), `AgentAdapter` contract, sandbox engine (`runSandbox`/`createArgs`, diff parser, egress allowlist), `TraceSink` port (`FileTraceSink`, `SqliteTraceSink`, `CompositeTraceSink`), SQLite `TraceStore` + migrations, redaction rules, OTLP export, `resolveBundleMounts`. |
 | `packages/gateway` | The in-container MCP gateway: `planGateway` (endpoints + injection plan), `buildGatewayBundle` (single-file Node bundle), stdio wrapper and Streamable HTTP/SSE proxies, `Recorder` (JSONL event log), payload redaction/truncation. |
-| `packages/cli` | `tracecage` commands: `init`, `auth`, `run` (single + `--agents` batches via `runBatch`), `dashboard`, `diff`, `doctor`. `runAgent`/`ensureImage`/`authAgent` orchestrate sandbox runs. |
+| `packages/cli` | `tracecage` commands: `init`, `auth`, `run` (single + `--agents` batches via `runBatch`), `dashboard`, `diff`, `remove`, `doctor`. `runAgent`/`ensureImage`/`authAgent` orchestrate sandbox runs. |
 | `packages/dashboard` | Hono API server (`src/server`), SSE `EventHub`, shared API types, React + Vite UI (`src/ui`), seed script. |
 | `fixtures/` | Deterministic reference MCP servers (`echo`, `fail_tool`, `slow_tool`) over stdio and Streamable HTTP, sample workspace, sample `tracecage.yaml`. |
 | `docker/` | `base` image plus one Dockerfile per agent adapter. |
@@ -65,6 +65,16 @@ queries plus `getChangesSince(cursor)`; `runs.updated_at` is strictly monotonic 
 inside the write statement) so cross-process polling never misses a row. WAL mode +
 `busy_timeout` allow concurrent writers (`tracecage run` and `dashboard` are separate
 processes).
+
+Single-trace removal is deliberately narrower than the store: `tracecage remove` accepts one
+finished run id, previews it, requires exact confirmation, deletes `<home>/runs/<id>` first,
+then deletes the run row and its child rows in one SQLite transaction. The run id must be a
+direct child name, never a path, so traversal cannot turn artifact cleanup into deletion
+outside the configured home. Artifact failures leave the database row in place; database
+failures after artifact cleanup leave a retry whose file step is already complete. A recorded
+source workspace inside the artifact directory is refused rather than risk deleting user input.
+Auth volumes, source workspaces and sibling batch members are otherwise outside the deletion
+input. The operation is local ordinary deletion, not remote cleanup or secure erasure.
 
 ## SSE live updates
 
