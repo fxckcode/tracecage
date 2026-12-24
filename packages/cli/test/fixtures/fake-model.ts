@@ -83,3 +83,38 @@ export function responsesModel(tools: { namespace: string; name: string }[]) {
     ]);
   });
 }
+
+/** OpenAI Chat Completions API, as used by OpenCode's compatible provider. */
+export function chatModel(tools: string[]) {
+  return serve(async (request) => {
+    if (!new URL(request.url).pathname.endsWith("/chat/completions")) return Response.json({});
+    const body = (await request.json()) as {
+      messages: { role: string }[];
+      tools?: { function: { name: string } }[];
+    };
+    const done = body.messages.filter((m) => m.role === "tool").length;
+    const offered = new Set((body.tools ?? []).map((t) => t.function.name));
+    const next = tools[done];
+    const delta =
+      next !== undefined && offered.has(next)
+        ? {
+            role: "assistant",
+            tool_calls: [
+              {
+                index: 0,
+                id: `call_${done}`,
+                type: "function",
+                function: { name: next, arguments: JSON.stringify({ text: "hello" }) },
+              },
+            ],
+          }
+        : { role: "assistant", content: "done" };
+    const chunk = (choice: object) =>
+      `data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", created: 0, model: "test", choices: [{ index: 0, ...choice }] })}\n\n`;
+    const finish = "tool_calls" in delta ? "tool_calls" : "stop";
+    return new Response(
+      `${chunk({ delta, finish_reason: null })}${chunk({ delta: {}, finish_reason: finish })}data: [DONE]\n\n`,
+      { headers: { "content-type": "text/event-stream" } },
+    );
+  });
+}
