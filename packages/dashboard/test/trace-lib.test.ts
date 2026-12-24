@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { Run, StoredInvocation } from "@tracecage/core";
-import { parseHash, runHref } from "../src/ui/hooks.js";
+import { callsHref, parseHash, runHref } from "../src/ui/hooks.js";
+import { ACTIVITY_ROWS, buildActivity } from "../src/ui/lib/activity.js";
 import { filterRuns, latestRunByAgent } from "../src/ui/lib/runs.js";
 import {
   RUN_SPAN_ID,
@@ -8,7 +9,9 @@ import {
   defaultSpanId,
   flattenTrace,
   listedTools,
+  matchingCall,
   payloadFields,
+  payloadPreview,
   spanOffset,
   traceStats,
 } from "../src/ui/lib/trace.js";
@@ -187,5 +190,70 @@ describe("routes", () => {
     expect(parseHash("#/?agent=codex")).toEqual({ name: "runs", agent: "codex" });
     expect(parseHash("#/")).toEqual({ name: "runs" });
     expect(parseHash("#/batches/b1")).toEqual({ name: "batch", id: "b1" });
+  });
+});
+
+describe("calls", () => {
+  test("round-trips server and tool filters", () => {
+    expect(parseHash(callsHref({ server: "a b", tool: "x/y" }))).toEqual({
+      name: "calls",
+      server: "a b",
+      tool: "x/y",
+    });
+    expect(parseHash(callsHref())).toEqual({ name: "calls" });
+  });
+
+  test("previews text results and single arguments without their key", () => {
+    expect(payloadPreview({ content: [{ type: "text", text: "hi" }] })).toBe("hi");
+    expect(payloadPreview({ ms: 250 })).toBe("250");
+    expect(payloadPreview({ a: 1, b: 2 })).toBe('{"a":1,"b":2}');
+    expect(payloadPreview({ content: [] })).toBe('{"content":[]}');
+    expect(payloadPreview(null)).toBe("—");
+    expect(payloadPreview("x".repeat(9), 4)).toBe("xxxx…");
+  });
+
+  test("pairs repeated calls to the same tool by position", () => {
+    const own = [inv(1, { end: 1100 }), inv(2, { end: 1300 })];
+    const peers = [
+      inv(12, { end: 1900 }),
+      inv(11, { end: 1200 }),
+      inv(13, { toolName: "x", end: 1 }),
+    ];
+    const [first, second] = own;
+    if (!first || !second) throw new Error("missing call");
+    expect(matchingCall(first, own, peers)?.id).toBe(11);
+    expect(matchingCall(second, own, peers)?.id).toBe(12);
+    expect(matchingCall(second, own, peers.slice(1))).toBeNull();
+  });
+});
+
+describe("buildActivity", () => {
+  const now = new Date(2026, 2, 2, 12);
+  const counts = { running: 0, success: 0, error: 0, no_mcp_called: 0 };
+
+  test("fills missing days up to today", () => {
+    const { days, runsPerRow } = buildActivity(
+      [{ day: "2026-03-01", ...counts, success: 3 }],
+      3,
+      now,
+    );
+    expect(days.map((d) => [d.day, d.total])).toEqual([
+      ["2026-02-28", 0],
+      ["2026-03-01", 3],
+      ["2026-03-02", 0],
+    ]);
+    expect(runsPerRow).toBe(1);
+  });
+
+  test("scales busy days to fit and keeps a lone failure visible", () => {
+    const { days, runsPerRow } = buildActivity(
+      [{ day: "2026-03-02", ...counts, success: 100, error: 1 }],
+      1,
+      now,
+    );
+    expect(runsPerRow).toBeGreaterThan(1);
+    const rows = days[0]?.rows;
+    expect(rows?.error).toBe(1);
+    expect((rows?.success ?? 0) + 1).toBeLessThanOrEqual(ACTIVITY_ROWS);
   });
 });

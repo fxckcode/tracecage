@@ -74,6 +74,11 @@ connected, seeding its cursor from the current max. It emits `run.updated`,
 `invocation.created`, and `run_event.created` with monotonically increasing event ids and
 a 15-second heartbeat.
 
+Two endpoints read across runs. `GET /api/invocations` searches every stored request (`method`,
+`status`, `server`, `tool`, `q`, `limit`, `offset`) and returns the unpaginated total.
+`GET /api/stats` aggregates runs, tools, servers and agents, optionally for the last `days`
+calendar days. The UI asks again, at most once per second, when an SSE event arrives.
+
 ## Batch comparisons
 
 `tracecage run --agents a,b` goes through `runBatch`: one `batch_id`, one run per agent

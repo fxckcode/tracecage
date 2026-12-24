@@ -1,11 +1,13 @@
 import type {
   BatchInfo,
   ChangeCursor,
+  InvocationMatch,
   Run,
   RunEvent,
   RunSummary,
   StoredInvocation,
   StoredWorkspaceDiff,
+  TraceStats,
 } from "@tracecage/core";
 
 export interface RunWithSummary {
@@ -25,6 +27,14 @@ export interface RunDetailResponse {
 export interface InvocationsResponse {
   invocations: StoredInvocation[];
 }
+
+export interface InvocationSearchResponse {
+  invocations: InvocationMatch[];
+  /** Matches before pagination. */
+  total: number;
+}
+
+export type StatsResponse = TraceStats;
 
 export interface RunEventsResponse {
   events: RunEvent[];

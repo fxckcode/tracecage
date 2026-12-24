@@ -1032,7 +1032,222 @@ td.num,
   color: var(--red);
 }
 
+/* ---------- metrics and calls ---------- */
+
+.count {
+  margin-left: auto;
+  font: 500 12px / 1 var(--mono);
+  color: var(--muted);
+}
+
+.metrics {
+  display: grid;
+  gap: 12px;
+}
+
+.metrics .toolbar {
+  justify-content: space-between;
+}
+
+.metric-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.metric {
+  padding: 13px 16px 14px;
+}
+
+.metric dt {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.metric dd {
+  margin-top: 4px;
+  font-size: 24px;
+  line-height: 32px;
+  letter-spacing: -0.02em;
+}
+
+.metric small {
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+
+.metric-charts {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  gap: 12px;
+}
+
+.activity > header {
+  flex-wrap: wrap;
+  padding-right: 16px;
+}
+
+.activity > p {
+  padding: 0 16px 14px;
+  font-size: 13px;
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 16px;
+  font-size: 13px;
+}
+
+.columns {
+  display: flex;
+  gap: 8px;
+  margin: 0;
+  padding: 16px;
+  list-style: none;
+}
+
+.columns li {
+  position: relative;
+  display: grid;
+  flex: 1;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+/* One 8px row of dots per unit; the empty grid shows the full scale. */
+.column,
+.dots {
+  background: radial-gradient(circle, currentColor 2px, transparent 2.5px) 0 100% / 8px 8px;
+}
+
+.column {
+  display: flex;
+  flex-direction: column-reverse;
+  height: 96px;
+  color: #262626;
+}
+
+.dots {
+  flex: none;
+  background-color: var(--card);
+}
+
+.dots-success {
+  color: #8f8f8d;
+}
+
+.dots-warn {
+  color: var(--amber);
+}
+
+.dots-error {
+  color: var(--red);
+}
+
+.dots-running {
+  color: var(--blue);
+}
+
+.legend .status-success::before {
+  background: #8f8f8d;
+}
+
+.agent-latency,
+.peer-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.agent-latency {
+  padding: 8px 0;
+}
+
+.agent-latency li {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) minmax(40px, 1fr) 62px;
+  gap: 10px;
+  align-items: center;
+  min-height: 34px;
+  padding: 0 16px;
+}
+
+.peer-list a {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 42px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.peer-list a:hover {
+  background: #212121;
+}
+
+.peer-list li:last-child a {
+  border-bottom: 0;
+}
+
+.tool-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+.tool-card {
+  display: grid;
+  gap: 5px;
+  padding: 13px 16px;
+  text-align: left;
+}
+
+.tool-card:hover {
+  background: #212121;
+}
+
+.tool-card[aria-pressed="true"] {
+  border-color: #4b503c;
+  background: #23251f;
+}
+
+.tool-card b {
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.tool-name {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.payload {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
 /* ---------- smaller screens ---------- */
+
+@media (max-width: 1400px) {
+  th,
+  td {
+    padding: 0 10px;
+  }
+
+  .payload {
+    max-width: 150px;
+  }
+}
 
 @media (max-width: 1100px) {
   .shell {
@@ -1056,6 +1271,8 @@ td.num,
   }
 
   .side-title,
+  .sidebar .side-servers,
+  .side-link .count,
   .side-agents .status {
     display: none;
   }
@@ -1093,9 +1310,35 @@ td.num,
   .compare-grid {
     grid-template-columns: minmax(0, 1fr);
   }
+
+  .metric-grid {
+    grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  }
 }
 
 @media (max-width: 720px) {
+  .metric-charts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .metric:last-child {
+    grid-column: 1 / -1;
+  }
+
+  .activity > header {
+    padding: 11px 16px;
+  }
+
+  .columns {
+    gap: 4px;
+    padding: 16px 12px;
+  }
+
+  /* Labels are wider than a column here. */
+  .columns li:nth-child(even) > .mono {
+    visibility: hidden;
+  }
+
   .page {
     padding: 16px 16px 40px;
   }
@@ -1189,7 +1432,7 @@ td.num,
     grid-template-columns: 62px minmax(0, 1fr) minmax(0, 1fr) 62px;
   }
 
-  .meter {
+  .request-list .meter {
     display: none;
   }
 }

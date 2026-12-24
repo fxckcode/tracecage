@@ -186,3 +186,36 @@ export function listedTools(response: unknown): { name: string; description: str
       : [],
   );
 }
+
+/** One-line summary for tables: a text result or single argument reads better without its key. */
+export function payloadPreview(value: unknown, max = 160): string {
+  if (value === null || value === undefined) return "—";
+  let shown = value;
+  const content = (value as { content?: { text?: unknown }[] }).content;
+  if (Array.isArray(content) && typeof content[0]?.text === "string") shown = content[0].text;
+  else if (typeof value === "object" && !Array.isArray(value)) {
+    const values = Object.values(value);
+    if (values.length === 1 && typeof values[0] !== "object") shown = values[0];
+  }
+  const text = typeof shown === "string" ? shown : JSON.stringify(shown);
+  return text.length > max ? `${text.slice(0, max)}…` : text;
+}
+
+/** The peer's call to the same tool, paired by position when a tool is called repeatedly. */
+export function matchingCall(
+  inv: StoredInvocation,
+  siblings: StoredInvocation[],
+  peers: StoredInvocation[],
+): StoredInvocation | null {
+  const same = (list: StoredInvocation[]) =>
+    list
+      .filter(
+        (i) =>
+          i.method === "tools/call" &&
+          i.serverName === inv.serverName &&
+          i.toolName === inv.toolName,
+      )
+      .sort((a, b) => invocationStart(a) - invocationStart(b) || a.id - b.id);
+  const position = same(siblings).findIndex((i) => i.id === inv.id);
+  return same(peers)[position] ?? null;
+}

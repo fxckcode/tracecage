@@ -8,6 +8,7 @@ import type { SpanKind } from "./lib/trace.js";
 
 const ICONS = {
   runs: "M1.5 3.5h1M5 3.5h7.5M1.5 7h1M5 7h7.5M1.5 10.5h1M5 10.5h7.5",
+  calls: "M5 3.500L1.500 7 5 10.500M9 3.500L12.500 7 9 10.500",
   compare: "M2 2.5h4v9H2zM8 2.5h4v9H8z",
   run: "M3.5 2l7 5-7 5z",
   server: "M2 2.5h10V6H2zM2 8h10v3.500H2z",

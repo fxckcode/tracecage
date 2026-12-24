@@ -5,7 +5,7 @@ import { api } from "./api.js";
 import { AgentTile, DiffView, InvocationList, StatusText } from "./components.js";
 import { runHref } from "./hooks.js";
 import { buildComparisonMatrix } from "./lib/compare.js";
-import { type UiState, formatTimestamp } from "./lib/state.js";
+import { type UiState, formatStarted } from "./lib/state.js";
 
 export function BatchesList() {
   const [batches, setBatches] = useState<BatchInfo[] | null>(null);
@@ -52,7 +52,7 @@ export function BatchesList() {
                   </a>
                 </td>
                 <td>{b.scenarioName}</td>
-                <td>{formatTimestamp(b.startedAt)}</td>
+                <td>{formatStarted(b.startedAt)}</td>
                 <td>
                   <span className="run-agent">
                     {b.agents.map((a) => (

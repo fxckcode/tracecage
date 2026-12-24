@@ -1,10 +1,11 @@
 import type { Run, RunSummary, StoredRunStatus } from "@tracecage/core";
 import { useEffect, useMemo, useState } from "react";
+import { Metrics } from "./Metrics.js";
 import { api } from "./api.js";
 import { AgentTile, Segmented, StatusText } from "./components.js";
 import { runHref } from "./hooks.js";
 import { filterRuns, shortId } from "./lib/runs.js";
-import { formatDuration, formatMs, formatTimestamp } from "./lib/state.js";
+import { formatDuration, formatMs, formatStarted } from "./lib/state.js";
 import type { UiState } from "./lib/state.js";
 
 const STATUSES: { value: StoredRunStatus | ""; label: string }[] = [
@@ -83,6 +84,8 @@ export function RunsList({ agent, live }: { agent?: string; live: UiState }) {
         )}
       </div>
 
+      {!filtered && <Metrics live={live} />}
+
       {error && (
         <div role="alert" className="notice notice-error">
           <strong>Runs could not be loaded</strong>
@@ -140,7 +143,7 @@ export function RunsList({ agent, live }: { agent?: string; live: UiState }) {
                     <td className="mono muted wide-only" title={run.id}>
                       {shortId(run.id)}
                     </td>
-                    <td className="mono">{formatTimestamp(run.startedAt)}</td>
+                    <td className="mono">{formatStarted(run.startedAt)}</td>
                     <td className="mono num">{formatDuration(run.startedAt, run.finishedAt)}</td>
                     <td className="mono num wide-only">{summary?.invocationCount ?? "—"}</td>
                     <td

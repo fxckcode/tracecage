@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TraceStore, openTraceStore } from "@tracecage/core";
-import { createApp } from "../src/server/app.js";
+import { createApp, rangeStart } from "../src/server/app.js";
 import { EventHub } from "../src/server/event-hub.js";
 import { startDashboardServer } from "../src/server/index.js";
 
@@ -244,5 +244,58 @@ describe("batches API", () => {
 
     const missing = await app.request("/api/batches/nope");
     expect(missing.status).toBe(404);
+  });
+});
+
+describe("calls and stats", () => {
+  function withTwoRuns() {
+    const store = makeStore();
+    const old = store.createRun({ ...RUN, startedAt: rangeStart(7) - 1 });
+    const recent = store.createRun({ ...RUN, agent: "codex", startedAt: rangeStart(7) });
+    const call = { transport: "stdio", method: "tools/call", latencyMs: 5, status: "ok" } as const;
+    store.recordInvocation({ ...call, runId: old.id, serverName: "a", toolName: "echo" });
+    store.recordInvocation({
+      ...call,
+      runId: recent.id,
+      serverName: "b",
+      toolName: "fail_tool",
+      status: "error",
+      errorClass: "tool",
+      errorMessage: "boom",
+    });
+    return makeApp(store);
+  }
+
+  test("GET /api/invocations filters across runs and reports the total", async () => {
+    const app = withTwoRuns();
+    const all = await (await app.request("/api/invocations?limit=1")).json();
+    expect(all.total).toBe(2);
+    expect(all.invocations).toHaveLength(1);
+    const failed = await (await app.request("/api/invocations?status=error&q=BOOM")).json();
+    expect(failed.total).toBe(1);
+    expect(failed.invocations[0]).toMatchObject({ agent: "codex", toolName: "fail_tool" });
+  });
+
+  test("rejects invalid parameters", async () => {
+    const app = withTwoRuns();
+    for (const query of [
+      "invocations?status=nope",
+      "invocations?limit=0",
+      "invocations?limit=201",
+      "invocations?limit=",
+      "invocations?offset=-1",
+      "stats?days=0",
+      "stats?days=1.5",
+    ]) {
+      expect((await app.request(`/api/${query}`)).status).toBe(400);
+    }
+  });
+
+  test("GET /api/stats covers whole calendar days", async () => {
+    const app = withTwoRuns();
+    expect((await (await app.request("/api/stats")).json()).calls.calls).toBe(2);
+    const week = await (await app.request("/api/stats?days=7")).json();
+    expect(week.calls).toMatchObject({ calls: 1, errors: 1 });
+    expect(week.servers).toEqual([{ server: "b", calls: 1, errors: 1 }]);
   });
 });

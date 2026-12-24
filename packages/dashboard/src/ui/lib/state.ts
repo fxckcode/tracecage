@@ -79,6 +79,19 @@ export function formatDuration(startedAt: number, finishedAt: number | null): st
   return formatMs(finishedAt - startedAt);
 }
 
+/** Time of day, preceded by the date when it is not today. For lists that span several days. */
+export function formatStarted(epochMs: number, now = new Date()): string {
+  const date = new Date(epochMs);
+  if (date.toDateString() === now.toDateString()) return formatTimestamp(epochMs);
+  const time = date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  const day = date.toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    year: date.getFullYear() === now.getFullYear() ? undefined : "numeric",
+  });
+  return `${day}, ${time}`;
+}
+
 export function formatTimestamp(epochMs: number): string {
   return new Date(epochMs).toLocaleTimeString();
 }
