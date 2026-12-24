@@ -21,7 +21,6 @@ export {
   type FinishRunInput,
   type InvocationErrorClass,
   type ListRunsOptions,
-  type McpInvocation as StoredInvocation,
   type McpTransport,
   type OpenTraceStoreOptions,
   type RecordInvocationInput,
@@ -30,13 +29,15 @@ export {
   type Run,
   type RunErrorClass,
   type RunEvent,
-  type RunStatus as StoredRunStatus,
   type RunSummary,
-  TraceStore,
+  type McpInvocation as StoredInvocation,
+  type RunStatus as StoredRunStatus,
   type WorkspaceDiff as StoredWorkspaceDiff,
+  TraceStore,
   openTraceStore,
   resolveTraceCageHome,
 } from "./storage/index.js";
+export { CompositeTraceSink, SqliteTraceSink } from "./storage/sink.js";
 export * from "./sandbox/index.js";
 export {
   type ErrorClass,

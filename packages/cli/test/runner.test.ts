@@ -52,3 +52,25 @@ describe("runAgent trace persistence", () => {
     expect(JSON.parse(saved("run.json")).status).toBe("error");
   }, 60_000);
 });
+
+describe("runAgent output persistence", () => {
+  test("stores agent output redacted, even when a secret is split across chunks", async () => {
+    const { config, options } = scenario();
+    config.mcp_servers = [
+      { name: "a", transport: "stdio", command: "bun", args: [], env: { KEY: "hunter2-value" } },
+    ];
+    const events: string[] = [];
+    const docker: Docker = async (args, run) => {
+      if (args[0] === "start" && args[1] === "-a") {
+        run?.onOutput?.("stdout", "key is hunter2-");
+        run?.onOutput?.("stdout", "value\nsk-abcdefghijklmnop123 tail");
+      }
+      return { exitCode: 0, stdout: "\n---tracecage-patch---\n", stderr: "" };
+    };
+    const sink = Object.assign(options.sink, {
+      saveEvent: (_: string, event: { message: string }) => events.push(event.message),
+    });
+    await runAgent(config, claudeAdapter, { ...options, sink, docker });
+    expect(events.join("")).toBe("key is [REDACTED]\n[REDACTED] tail");
+  }, 60_000);
+});

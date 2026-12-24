@@ -4,20 +4,26 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   type AgentAdapter,
+  CompositeTraceSink,
   type Docker,
   type DockerOptions,
   FileTraceSink,
   type McpInvocation,
   PROXY_ENV,
+  type RedactionOptions,
   type RunRecord,
+  SqliteTraceSink,
   type TraceCageConfig,
+  type TraceSink,
   WORKSPACE_DIR,
   type WorkspaceDiff,
   dockerCli,
   exportOtlp,
+  openTraceStore,
   redact,
   runAuth,
   runSandbox,
+  traceHome,
 } from "@tracecage/core";
 import { EVENTS_FILE, GATEWAY_BUNDLE, buildGatewayBundle, planGateway } from "@tracecage/gateway";
 
@@ -50,7 +56,7 @@ export async function authAgent(adapter: AgentAdapter, docker: Docker = dockerCl
 export interface RunOptions {
   /** Directory relative skill and plugin paths are resolved against. */
   configDir: string;
-  sink?: FileTraceSink;
+  sink?: TraceSink;
   docker?: Docker;
   signal?: AbortSignal;
   onOutput?: DockerOptions["onOutput"];
@@ -89,13 +95,44 @@ function readInvocations(path: string, warn: (message: string) => void): McpInvo
   return invocations;
 }
 
+/**
+ * Persists agent output one complete line at a time, so a credential split across two
+ * chunks is still masked. `flush` stores whatever is left without a trailing newline.
+ */
+function redactedOutput(
+  options: RedactionOptions,
+  save: (stream: "stdout" | "stderr", message: string) => void,
+) {
+  const pending = { stdout: "", stderr: "" };
+  const emit = (stream: "stdout" | "stderr", text: string) => {
+    if (text)
+      save(stream, String(redact(text, { ...options, maxBytes: Number.POSITIVE_INFINITY })));
+  };
+  return {
+    write(stream: "stdout" | "stderr", chunk: string) {
+      const text = pending[stream] + chunk;
+      const end = text.lastIndexOf("\n") + 1;
+      pending[stream] = text.slice(end);
+      emit(stream, text.slice(0, end));
+    },
+    flush() {
+      for (const stream of ["stdout", "stderr"] as const) {
+        emit(stream, pending[stream]);
+        pending[stream] = "";
+      }
+    },
+  };
+}
+
 export async function runAgent(
   config: TraceCageConfig,
   adapter: AgentAdapter,
   options: RunOptions,
 ): Promise<RunOutcome> {
   const docker = options.docker ?? dockerCli;
-  const sink = options.sink ?? new FileTraceSink();
+  const sink =
+    options.sink ??
+    new CompositeTraceSink([new FileTraceSink(), new SqliteTraceSink(openTraceStore())]);
   const redaction = { ...config.redaction, disabled: options.unredacted };
   const warn = options.onWarning ?? ((message: string) => console.warn(`warning: ${message}`));
   const { mode, allow } = config.network;
@@ -138,6 +175,13 @@ export async function runAgent(
   };
   sink.saveRun(run);
 
+  const configured = config.mcp_servers.flatMap((server) =>
+    Object.values((server.transport === "stdio" ? server.env : server.headers) ?? {}),
+  );
+  const output = redactedOutput({ ...redaction, secrets: configured }, (type, message) =>
+    sink.saveEvent?.(run.id, { type, message }),
+  );
+
   // Events are copied out before the workspace diff, so they survive a later sandbox failure.
   let traced: McpInvocation[] | undefined;
   const persistInvocations = () => {
@@ -164,7 +208,10 @@ export async function runAgent(
         cleanPaths: adapter.cleanPaths,
         timeoutSeconds: config.timeout_seconds,
         outputDir,
-        onOutput: options.onOutput,
+        onOutput: (stream, chunk) => {
+          options.onOutput?.(stream, chunk);
+          output.write(stream, chunk);
+        },
         signal: options.signal,
       },
       docker,
@@ -187,12 +234,18 @@ export async function runAgent(
       // Telemetry is optional: a failing collector must not fail the run.
       await exportOtlp(config.otel, run, invocations).catch((error: Error) => warn(error.message));
     }
-    return { run, invocations, diff: result.diff, runDir: sink.runDir(run.id) };
+    return {
+      run,
+      invocations,
+      diff: result.diff,
+      runDir: sink.runDir?.(run.id) ?? join(traceHome(), "runs", run.id),
+    };
   } catch (error) {
     run.status = "error";
     persistInvocations();
     throw error;
   } finally {
+    output.flush();
     run.finishedAt ??= new Date().toISOString();
     sink.saveRun(run);
     rmSync(outputDir, { recursive: true, force: true });

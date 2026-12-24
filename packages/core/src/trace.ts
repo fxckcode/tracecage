@@ -40,6 +40,10 @@ export interface TraceSink {
   saveRun(run: RunRecord): void;
   saveInvocation(runId: string, invocation: McpInvocation): void;
   saveDiff(runId: string, diff: WorkspaceDiff): void;
+  /** Container/agent output chunks ("stdout" | "stderr" or other stream types). */
+  saveEvent?(runId: string, event: { type: string; message: string }): void;
+  /** Directory where per-run artifacts are stored, if the sink keeps any. */
+  runDir?(runId: string): string;
 }
 
 export function traceHome(env: Record<string, string | undefined> = process.env): string {
