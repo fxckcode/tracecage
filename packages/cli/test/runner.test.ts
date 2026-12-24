@@ -1,9 +1,18 @@
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { type Docker, FileTraceSink, claudeAdapter, parseConfig } from "@tracecage/core";
-import { runAgent } from "../src/runner.js";
+import { homedir, tmpdir } from "node:os";
+import { join, sep } from "node:path";
+import {
+  ADAPTERS,
+  AGENT_IDS,
+  type Docker,
+  type DockerOptions,
+  FileTraceSink,
+  agyAdapter,
+  claudeAdapter,
+  parseConfig,
+} from "@tracecage/core";
+import { authAgent, buildAdapterImage, ensureImage, runAgent } from "../src/runner.js";
 
 const call = { serverName: "a", method: "tools/call", toolName: "echo" };
 // A gateway killed mid-write leaves the last line incomplete.
@@ -73,4 +82,114 @@ describe("runAgent output persistence", () => {
     await runAgent(config, claudeAdapter, { ...options, sink, docker });
     expect(events.join("")).toBe("key is [REDACTED]\n[REDACTED] tail");
   }, 60_000);
+});
+
+describe("buildAdapterImage and ensureImage", () => {
+  test("buildAdapterImage builds base then adapter with custom BASE_IMAGE tag", async () => {
+    const calls: { args: string[]; options?: DockerOptions }[] = [];
+    const docker: Docker = async (args, options) => {
+      calls.push({ args: [...args], options });
+      return { exitCode: 0, stdout: "", stderr: "" };
+    };
+    const tag = await buildAdapterImage(
+      agyAdapter,
+      { baseImage: "tracecage-test-base:1", image: "tracecage-test-agy:1" },
+      docker,
+    );
+    expect(tag).toBe("tracecage-test-agy:1");
+    expect(calls).toHaveLength(2);
+    expect(calls[0]?.args.slice(0, 3)).toEqual(["build", "-t", "tracecage-test-base:1"]);
+    expect(calls[0]?.args[3]?.replaceAll(sep, "/")).toMatch(/\/docker\/base$/);
+    expect(calls[1]?.args.slice(0, 5)).toEqual([
+      "build",
+      "-t",
+      "tracecage-test-agy:1",
+      "--build-arg",
+      "BASE_IMAGE=tracecage-test-base:1",
+    ]);
+    expect(calls[1]?.args[5]?.replaceAll(sep, "/")).toMatch(/\/docker\/agy$/);
+  });
+
+  test("buildAdapterImage supports skipBase and reports build failures", async () => {
+    const calls: string[][] = [];
+    const docker: Docker = async (args) => {
+      calls.push([...args]);
+      return { exitCode: 1, stdout: "", stderr: "boom" };
+    };
+    await expect(
+      buildAdapterImage(
+        claudeAdapter,
+        { baseImage: "custom-base:1", image: "custom-claude:1", skipBase: true },
+        docker,
+      ),
+    ).rejects.toThrow("failed to build image custom-claude:1");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.slice(0, 5)).toEqual([
+      "build",
+      "-t",
+      "custom-claude:1",
+      "--build-arg",
+      "BASE_IMAGE=custom-base:1",
+    ]);
+  });
+
+  test("ensureImage skips building when canonical tag already exists", async () => {
+    const calls: string[][] = [];
+    const docker: Docker = async (args) => {
+      calls.push([...args]);
+      return { exitCode: 0, stdout: "", stderr: "" };
+    };
+    await ensureImage(claudeAdapter, docker);
+    expect(calls).toEqual([["image", "inspect", claudeAdapter.image]]);
+  });
+
+  test("ensureImage builds canonical base and adapter when image is missing", async () => {
+    const calls: string[][] = [];
+    const docker: Docker = async (args) => {
+      calls.push([...args]);
+      return { exitCode: args[0] === "image" ? 1 : 0, stdout: "", stderr: "" };
+    };
+    await ensureImage(claudeAdapter, docker);
+    expect(calls).toHaveLength(3);
+    expect(calls[0]).toEqual(["image", "inspect", claudeAdapter.image]);
+    expect(calls[1]?.slice(0, 3)).toEqual(["build", "-t", "tracecage/base"]);
+    expect(calls[2]?.slice(0, 5)).toEqual([
+      "build",
+      "-t",
+      claudeAdapter.image,
+      "--build-arg",
+      "BASE_IMAGE=tracecage/base",
+    ]);
+  });
+});
+
+describe("authAgent isolation", () => {
+  test("mounts only the adapter auth volume and runs authCommand interactively", async () => {
+    const hostHome = homedir().replaceAll(sep, "/");
+    for (const id of AGENT_IDS) {
+      const adapter = ADAPTERS[id];
+      const calls: { args: string[]; options?: DockerOptions }[] = [];
+      const docker: Docker = async (args, options) => {
+        calls.push({ args: [...args], options });
+        return { exitCode: args[0] === "run" ? 0 : 0, stdout: "", stderr: "" };
+      };
+      const code = await authAgent(adapter, docker);
+      expect(code).toBe(0);
+      const runCall = calls.find((c) => c.args[0] === "run");
+      expect(runCall).toBeDefined();
+      expect(runCall?.options?.inherit).toBe(true);
+      const args = runCall?.args ?? [];
+      expect(args).toContain("-it");
+      expect(args).toContain("--rm");
+      expect(args).toContain("--cap-drop");
+      expect(args).toContain("ALL");
+      expect(args).toContain("no-new-privileges");
+      const mounts = args.filter((_, i) => args[i - 1] === "-v");
+      expect(mounts).toEqual([`${adapter.authVolume}:${adapter.authMountPath}`]);
+      expect(args.join(" ")).not.toContain("docker.sock");
+      expect(args.join(" ").replaceAll(sep, "/")).not.toContain(hostHome);
+      const command = adapter.authCommand();
+      expect(args.slice(-command.length)).toEqual(command);
+    }
+  });
 });

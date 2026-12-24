@@ -1,4 +1,5 @@
-FROM tracecage/base
+ARG BASE_IMAGE=tracecage/base
+FROM ${BASE_IMAGE}
 ARG CLAUDE_CODE_VERSION=2.1.357
 USER root
 RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" && npm cache clean --force
