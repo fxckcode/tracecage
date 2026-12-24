@@ -1,0 +1,637 @@
+import { Database, type Statement } from "bun:sqlite";
+import { mkdirSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+// ---------- types ----------
+
+export type RunStatus = "running" | "success" | "error" | "no_mcp_called";
+export type RunErrorClass = "transport" | "json_rpc" | "tool" | "container";
+export type InvocationErrorClass = "transport" | "json_rpc" | "tool";
+export type McpTransport = "stdio" | "streamable_http" | "sse";
+
+const RUN_STATUSES: readonly RunStatus[] = ["running", "success", "error", "no_mcp_called"];
+const RUN_ERROR_CLASSES: readonly RunErrorClass[] = ["transport", "json_rpc", "tool", "container"];
+const INVOCATION_ERROR_CLASSES: readonly InvocationErrorClass[] = ["transport", "json_rpc", "tool"];
+const MCP_TRANSPORTS: readonly McpTransport[] = ["stdio", "streamable_http", "sse"];
+
+export interface Run {
+  id: string;
+  batchId: string | null;
+  agent: string;
+  agentVersion: string | null;
+  scenarioName: string;
+  prompt: string;
+  status: RunStatus;
+  errorClass: RunErrorClass | null;
+  errorMessage: string | null;
+  startedAt: number;
+  finishedAt: number | null;
+  updatedAt: number;
+  exitCode: number | null;
+  workspaceSrc: string;
+}
+
+export interface McpInvocation {
+  id: number;
+  runId: string;
+  serverName: string;
+  transport: McpTransport;
+  method: string;
+  toolName: string | null;
+  args: unknown;
+  response: unknown;
+  latencyMs: number;
+  status: "ok" | "error";
+  errorClass: InvocationErrorClass | null;
+  errorMessage: string | null;
+  createdAt: number;
+}
+
+export interface RunEvent {
+  id: number;
+  runId: string;
+  type: string;
+  message: string | null;
+  data: unknown;
+  createdAt: number;
+}
+
+export interface DiffFile {
+  path: string;
+  status: "added" | "modified" | "deleted";
+}
+
+export interface WorkspaceDiff {
+  runId: string;
+  filesAdded: number;
+  filesModified: number;
+  filesDeleted: number;
+  files: DiffFile[];
+  patch: string | null;
+  createdAt: number;
+}
+
+export interface RunSummary {
+  invocationCount: number;
+  errorCount: number;
+  toolsInvoked: string[];
+  avgLatencyMs: number | null;
+  p95LatencyMs: number | null;
+  durationMs: number | null;
+}
+
+export interface ChangeCursor {
+  runsUpdatedAt: number;
+  invocationId: number;
+  eventId: number;
+}
+
+export interface Changes {
+  runs: Run[];
+  invocations: McpInvocation[];
+  events: RunEvent[];
+  cursor: ChangeCursor;
+}
+
+export interface CreateRunInput {
+  agent: string;
+  scenarioName: string;
+  prompt: string;
+  workspaceSrc: string;
+  batchId?: string;
+  agentVersion?: string;
+}
+
+export interface FinishRunInput {
+  status: Exclude<RunStatus, "running">;
+  exitCode?: number;
+  errorClass?: RunErrorClass;
+  errorMessage?: string;
+  agentVersion?: string;
+}
+
+export interface RecordInvocationInput {
+  runId: string;
+  serverName: string;
+  transport: McpTransport;
+  method: string;
+  toolName?: string;
+  args?: unknown;
+  response?: unknown;
+  latencyMs: number;
+  status: "ok" | "error";
+  errorClass?: InvocationErrorClass;
+  errorMessage?: string;
+}
+
+export interface AddEventInput {
+  runId: string;
+  type: string;
+  message?: string;
+  data?: unknown;
+}
+
+export interface ListRunsOptions {
+  agent?: string;
+  status?: RunStatus;
+  scenario?: string;
+  batchId?: string;
+  limit?: number;
+  offset?: number;
+}
+
+// ---------- redaction ----------
+
+export interface RedactorContext {
+  field: "args" | "response";
+  serverName: string;
+  toolName: string | null;
+}
+
+export type Redactor = (value: unknown, ctx: RedactorContext) => unknown;
+
+const SENSITIVE_KEY = /(token|secret|password|passwd|api[_-]?key|authorization|cookie)/i;
+const REDACTED = "[REDACTED]";
+
+function redactValue(value: unknown, keyHint: string | null): unknown {
+  if (keyHint !== null && SENSITIVE_KEY.test(keyHint)) return REDACTED;
+  if (Array.isArray(value)) return value.map((v) => redactValue(v, null));
+  if (value !== null && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = redactValue(v, k);
+    }
+    return out;
+  }
+  return value;
+}
+
+/** Deep-clones a value and replaces entries whose key looks like a credential. */
+export const defaultRedactor: Redactor = (value) => redactValue(value, null);
+
+// ---------- paths ----------
+
+/** Directory holding TraceCage state: $TRACECAGE_HOME or ~/.tracecage. */
+export function resolveTraceCageHome(env: NodeJS.ProcessEnv = process.env): string {
+  return env.TRACECAGE_HOME ?? join(homedir(), ".tracecage");
+}
+
+// ---------- migrations ----------
+
+interface Migration {
+  version: number;
+  name: string;
+  sql: string;
+}
+
+const MIGRATIONS: Migration[] = [
+  {
+    version: 1,
+    name: "init",
+    sql: `
+      CREATE TABLE runs (
+        id TEXT PRIMARY KEY,
+        batch_id TEXT,
+        agent TEXT NOT NULL,
+        agent_version TEXT,
+        scenario_name TEXT NOT NULL,
+        prompt TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('running','success','error','no_mcp_called')),
+        error_class TEXT CHECK (error_class IN ('transport','json_rpc','tool','container')),
+        error_message TEXT,
+        started_at INTEGER NOT NULL,
+        finished_at INTEGER,
+        updated_at INTEGER NOT NULL,
+        exit_code INTEGER,
+        workspace_src TEXT NOT NULL
+      );
+      CREATE INDEX idx_runs_batch_id ON runs (batch_id);
+      CREATE INDEX idx_runs_status ON runs (status);
+      CREATE INDEX idx_runs_agent ON runs (agent);
+      CREATE INDEX idx_runs_scenario_name ON runs (scenario_name);
+      CREATE INDEX idx_runs_updated_at ON runs (updated_at);
+
+      CREATE TABLE mcp_invocations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+        server_name TEXT NOT NULL,
+        transport TEXT NOT NULL CHECK (transport IN ('stdio','streamable_http','sse')),
+        method TEXT NOT NULL,
+        tool_name TEXT,
+        args_json TEXT,
+        response_json TEXT,
+        latency_ms REAL NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('ok','error')),
+        error_class TEXT CHECK (error_class IN ('transport','json_rpc','tool')),
+        error_message TEXT,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX idx_mcp_invocations_run ON mcp_invocations (run_id, created_at);
+
+      CREATE TABLE run_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+        type TEXT NOT NULL,
+        message TEXT,
+        data_json TEXT,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX idx_run_events_run ON run_events (run_id, id);
+
+      CREATE TABLE workspace_diffs (
+        run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+        files_added INTEGER NOT NULL,
+        files_modified INTEGER NOT NULL,
+        files_deleted INTEGER NOT NULL,
+        files_json TEXT NOT NULL,
+        patch TEXT,
+        created_at INTEGER NOT NULL
+      );
+    `,
+  },
+];
+
+// ---------- row mapping ----------
+
+function toRun(row: Record<string, unknown>): Run {
+  return {
+    id: row.id as string,
+    batchId: (row.batch_id as string | null) ?? null,
+    agent: row.agent as string,
+    agentVersion: (row.agent_version as string | null) ?? null,
+    scenarioName: row.scenario_name as string,
+    prompt: row.prompt as string,
+    status: row.status as RunStatus,
+    errorClass: (row.error_class as RunErrorClass | null) ?? null,
+    errorMessage: (row.error_message as string | null) ?? null,
+    startedAt: row.started_at as number,
+    finishedAt: (row.finished_at as number | null) ?? null,
+    updatedAt: row.updated_at as number,
+    exitCode: (row.exit_code as number | null) ?? null,
+    workspaceSrc: row.workspace_src as string,
+  };
+}
+
+function parseJson(text: string | null): unknown {
+  return text === null ? null : JSON.parse(text);
+}
+
+function toInvocation(row: Record<string, unknown>): McpInvocation {
+  return {
+    id: row.id as number,
+    runId: row.run_id as string,
+    serverName: row.server_name as string,
+    transport: row.transport as McpTransport,
+    method: row.method as string,
+    toolName: (row.tool_name as string | null) ?? null,
+    args: parseJson(row.args_json as string | null),
+    response: parseJson(row.response_json as string | null),
+    latencyMs: row.latency_ms as number,
+    status: row.status as "ok" | "error",
+    errorClass: (row.error_class as InvocationErrorClass | null) ?? null,
+    errorMessage: (row.error_message as string | null) ?? null,
+    createdAt: row.created_at as number,
+  };
+}
+
+function toEvent(row: Record<string, unknown>): RunEvent {
+  return {
+    id: row.id as number,
+    runId: row.run_id as string,
+    type: row.type as string,
+    message: (row.message as string | null) ?? null,
+    data: parseJson(row.data_json as string | null),
+    createdAt: row.created_at as number,
+  };
+}
+
+function toDiff(row: Record<string, unknown>): WorkspaceDiff {
+  return {
+    runId: row.run_id as string,
+    filesAdded: row.files_added as number,
+    filesModified: row.files_modified as number,
+    filesDeleted: row.files_deleted as number,
+    files: JSON.parse(row.files_json as string) as DiffFile[],
+    patch: (row.patch as string | null) ?? null,
+    createdAt: row.created_at as number,
+  };
+}
+
+function assertIn<T extends string>(value: string, allowed: readonly T[], what: string): T {
+  if (!allowed.includes(value as T)) {
+    throw new Error(`Invalid ${what} "${value}" (expected one of: ${allowed.join(", ")})`);
+  }
+  return value as T;
+}
+
+// ---------- store ----------
+
+export interface OpenTraceStoreOptions {
+  /** State directory; defaults to resolveTraceCageHome(). Ignored when dbPath is set. */
+  home?: string;
+  /** Explicit database file path, or ":memory:". */
+  dbPath?: string;
+  /** Applied to invocation args/response before persisting. Defaults to defaultRedactor. */
+  redactor?: Redactor;
+}
+
+export class TraceStore {
+  private readonly db: Database;
+  private readonly redactor: Redactor;
+  private readonly statements = new Map<string, Statement>();
+
+  /** Prefer {@link openTraceStore}, which applies pragmas and migrations. */
+  constructor(db: Database, redactor: Redactor = defaultRedactor) {
+    this.db = db;
+    this.redactor = redactor;
+  }
+
+  private stmt(sql: string): Statement {
+    let stmt = this.statements.get(sql);
+    if (!stmt) {
+      stmt = this.db.prepare(sql);
+      this.statements.set(sql, stmt);
+    }
+    return stmt;
+  }
+
+  /**
+   * runs.updated_at is strictly increasing: evaluated inside each write statement as
+   * MAX(now, max(updated_at)+1), so writers in separate processes can't stamp the same
+   * tick and get skipped by the `updated_at > cursor` poll in getChangesSince.
+   */
+  private static readonly NEXT_UPDATED_AT =
+    "MAX(?, COALESCE((SELECT MAX(updated_at) FROM runs), 0) + 1)";
+
+  createRun(input: CreateRunInput): Run {
+    const now = Date.now();
+    const id = crypto.randomUUID();
+    this.stmt(
+      `INSERT INTO runs (id, batch_id, agent, agent_version, scenario_name, prompt, status,
+           started_at, updated_at, workspace_src)
+         VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ${TraceStore.NEXT_UPDATED_AT}, ?)`,
+    ).run(
+      id,
+      input.batchId ?? null,
+      input.agent,
+      input.agentVersion ?? null,
+      input.scenarioName,
+      input.prompt,
+      now,
+      now,
+      input.workspaceSrc,
+    );
+    return this.getRun(id) as Run;
+  }
+
+  finishRun(id: string, input: FinishRunInput): Run {
+    const status = assertIn(input.status, RUN_STATUSES, "run status") as Exclude<
+      RunStatus,
+      "running"
+    >;
+    if (input.errorClass !== undefined) {
+      assertIn(input.errorClass, RUN_ERROR_CLASSES, "run error class");
+    }
+    const existing = this.getRun(id);
+    if (!existing) throw new Error(`Run not found: ${id}`);
+    this.stmt(
+      `UPDATE runs SET status = ?, exit_code = ?, error_class = ?, error_message = ?,
+           agent_version = ?, finished_at = ?, updated_at = ${TraceStore.NEXT_UPDATED_AT}
+         WHERE id = ?`,
+    ).run(
+      status,
+      input.exitCode ?? null,
+      input.errorClass ?? null,
+      input.errorMessage ?? null,
+      input.agentVersion ?? existing.agentVersion,
+      Date.now(),
+      Date.now(),
+      id,
+    );
+    return this.getRun(id) as Run;
+  }
+
+  getRun(id: string): Run | null {
+    const row = this.stmt("SELECT * FROM runs WHERE id = ?").get(id);
+    return row ? toRun(row as Record<string, unknown>) : null;
+  }
+
+  listRuns(options: ListRunsOptions = {}): Run[] {
+    const where: string[] = [];
+    const params: (string | number)[] = [];
+    if (options.agent !== undefined) {
+      where.push("agent = ?");
+      params.push(options.agent);
+    }
+    if (options.status !== undefined) {
+      assertIn(options.status, RUN_STATUSES, "run status");
+      where.push("status = ?");
+      params.push(options.status);
+    }
+    if (options.scenario !== undefined) {
+      where.push("scenario_name = ?");
+      params.push(options.scenario);
+    }
+    if (options.batchId !== undefined) {
+      where.push("batch_id = ?");
+      params.push(options.batchId);
+    }
+    const sql = `SELECT * FROM runs${where.length ? ` WHERE ${where.join(" AND ")}` : ""}
+      ORDER BY started_at DESC, id DESC LIMIT ? OFFSET ?`;
+    const rows = this.stmt(sql).all(...params, options.limit ?? 100, options.offset ?? 0);
+    return (rows as Record<string, unknown>[]).map(toRun);
+  }
+
+  recordInvocation(input: RecordInvocationInput): McpInvocation {
+    const transport = assertIn(input.transport, MCP_TRANSPORTS, "MCP transport");
+    if (input.status !== "ok" && input.status !== "error") {
+      throw new Error(`Invalid invocation status "${input.status}" (expected ok|error)`);
+    }
+    if (input.errorClass !== undefined) {
+      assertIn(input.errorClass, INVOCATION_ERROR_CLASSES, "invocation error class");
+    }
+    const ctx = { serverName: input.serverName, toolName: input.toolName ?? null };
+    const args =
+      input.args === undefined ? null : this.redactor(input.args, { ...ctx, field: "args" });
+    const response =
+      input.response === undefined
+        ? null
+        : this.redactor(input.response, { ...ctx, field: "response" });
+    const id = this.stmt(
+      `INSERT INTO mcp_invocations (run_id, server_name, transport, method, tool_name,
+           args_json, response_json, latency_ms, status, error_class, error_message, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      input.runId,
+      input.serverName,
+      transport,
+      input.method,
+      input.toolName ?? null,
+      args === null ? null : JSON.stringify(args),
+      response === null ? null : JSON.stringify(response),
+      input.latencyMs,
+      input.status,
+      input.errorClass ?? null,
+      input.errorMessage ?? null,
+      Date.now(),
+    ).lastInsertRowid;
+    return toInvocation(
+      this.stmt("SELECT * FROM mcp_invocations WHERE id = ?").get(id) as Record<string, unknown>,
+    );
+  }
+
+  listInvocations(runId: string): McpInvocation[] {
+    const rows = this.stmt(
+      "SELECT * FROM mcp_invocations WHERE run_id = ? ORDER BY created_at, id",
+    ).all(runId);
+    return (rows as Record<string, unknown>[]).map(toInvocation);
+  }
+
+  addEvent(input: AddEventInput): RunEvent {
+    const id = this.stmt(
+      "INSERT INTO run_events (run_id, type, message, data_json, created_at) VALUES (?, ?, ?, ?, ?)",
+    ).run(
+      input.runId,
+      input.type,
+      input.message ?? null,
+      input.data === undefined ? null : JSON.stringify(input.data),
+      Date.now(),
+    ).lastInsertRowid;
+    return toEvent(
+      this.stmt("SELECT * FROM run_events WHERE id = ?").get(id) as Record<string, unknown>,
+    );
+  }
+
+  listEvents(runId: string, options: { afterId?: number } = {}): RunEvent[] {
+    const rows = this.stmt("SELECT * FROM run_events WHERE run_id = ? AND id > ? ORDER BY id").all(
+      runId,
+      options.afterId ?? 0,
+    );
+    return (rows as Record<string, unknown>[]).map(toEvent);
+  }
+
+  saveDiff(runId: string, input: { files: DiffFile[]; patch?: string }): WorkspaceDiff {
+    const counts = { added: 0, modified: 0, deleted: 0 };
+    for (const file of input.files) counts[file.status] += 1;
+    this.stmt(
+      `INSERT INTO workspace_diffs (run_id, files_added, files_modified, files_deleted, files_json, patch, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (run_id) DO UPDATE SET
+           files_added = excluded.files_added,
+           files_modified = excluded.files_modified,
+           files_deleted = excluded.files_deleted,
+           files_json = excluded.files_json,
+           patch = excluded.patch,
+           created_at = excluded.created_at`,
+    ).run(
+      runId,
+      counts.added,
+      counts.modified,
+      counts.deleted,
+      JSON.stringify(input.files),
+      input.patch ?? null,
+      Date.now(),
+    );
+    return this.getDiff(runId) as WorkspaceDiff;
+  }
+
+  getDiff(runId: string): WorkspaceDiff | null {
+    const row = this.stmt("SELECT * FROM workspace_diffs WHERE run_id = ?").get(runId);
+    return row ? toDiff(row as Record<string, unknown>) : null;
+  }
+
+  getRunSummary(runId: string): RunSummary {
+    const run = this.getRun(runId);
+    const invocations = this.listInvocations(runId);
+    const latencies = invocations.map((i) => i.latencyMs).sort((a, b) => a - b);
+    const n = latencies.length;
+    const p95 = n > 0 ? (latencies[Math.ceil(0.95 * n) - 1] ?? null) : null;
+    const avg = n > 0 ? latencies.reduce((a, b) => a + b, 0) / n : null;
+    return {
+      invocationCount: invocations.length,
+      errorCount: invocations.filter((i) => i.status === "error").length,
+      toolsInvoked: [...new Set(invocations.map((i) => i.toolName).filter((t) => t !== null))],
+      avgLatencyMs: avg,
+      p95LatencyMs: p95,
+      durationMs:
+        run?.finishedAt !== null && run?.finishedAt !== undefined && run
+          ? run.finishedAt - run.startedAt
+          : null,
+    };
+  }
+
+  getChangesSince(cursor: ChangeCursor): Changes {
+    const limit = 1000;
+    const runs = (
+      this.stmt("SELECT * FROM runs WHERE updated_at > ? ORDER BY updated_at, id LIMIT ?").all(
+        cursor.runsUpdatedAt,
+        limit,
+      ) as Record<string, unknown>[]
+    ).map(toRun);
+    const invocations = (
+      this.stmt("SELECT * FROM mcp_invocations WHERE id > ? ORDER BY id LIMIT ?").all(
+        cursor.invocationId,
+        limit,
+      ) as Record<string, unknown>[]
+    ).map(toInvocation);
+    const events = (
+      this.stmt("SELECT * FROM run_events WHERE id > ? ORDER BY id LIMIT ?").all(
+        cursor.eventId,
+        limit,
+      ) as Record<string, unknown>[]
+    ).map(toEvent);
+    const next: ChangeCursor = {
+      runsUpdatedAt: cursor.runsUpdatedAt,
+      invocationId: cursor.invocationId,
+      eventId: cursor.eventId,
+    };
+    for (const r of runs) next.runsUpdatedAt = Math.max(next.runsUpdatedAt, r.updatedAt);
+    if (invocations.length > 0)
+      next.invocationId = invocations[invocations.length - 1]?.id ?? next.invocationId;
+    if (events.length > 0) next.eventId = events[events.length - 1]?.id ?? next.eventId;
+    return { runs, invocations, events, cursor: next };
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    for (const stmt of this.statements.values()) stmt.finalize();
+    this.statements.clear();
+    this.db.close();
+  }
+
+  private closed = false;
+}
+
+/** Open (or create) the trace store, applying pragmas and pending migrations. */
+export function openTraceStore(options: OpenTraceStoreOptions = {}): TraceStore {
+  let dbPath = options.dbPath;
+  if (dbPath === undefined) {
+    const home = options.home ?? resolveTraceCageHome();
+    mkdirSync(home, { recursive: true });
+    dbPath = join(home, "tracecage.db");
+  } else if (dbPath !== ":memory:") {
+    mkdirSync(join(dbPath, ".."), { recursive: true });
+  }
+
+  const db = new Database(dbPath);
+  if (dbPath !== ":memory:") {
+    db.run("PRAGMA journal_mode = WAL");
+  }
+  db.run("PRAGMA busy_timeout = 5000");
+  db.run("PRAGMA foreign_keys = ON");
+
+  const versionQuery = db.query("PRAGMA user_version");
+  const currentVersion = (versionQuery.get() as { user_version: number }).user_version;
+  versionQuery.finalize();
+  for (const migration of MIGRATIONS) {
+    if (migration.version <= currentVersion) continue;
+    db.transaction(() => {
+      db.run(migration.sql);
+      db.run(`PRAGMA user_version = ${migration.version}`);
+    })();
+  }
+
+  return new TraceStore(db, options.redactor ?? defaultRedactor);
+}
