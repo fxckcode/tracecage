@@ -1,4 +1,5 @@
-FROM tracecage/base
+ARG BASE_IMAGE=tracecage/base
+FROM ${BASE_IMAGE}
 ARG CODEX_VERSION=0.180.0
 USER root
 RUN npm install -g "@openai/codex@${CODEX_VERSION}" && npm cache clean --force

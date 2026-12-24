@@ -1,4 +1,5 @@
-FROM tracecage/base
+ARG BASE_IMAGE=tracecage/base
+FROM ${BASE_IMAGE}
 ARG OPENCODE_VERSION=1.19.6
 USER root
 # The postinstall runs with HOME=/home/node, so ownership is restored afterwards. The auth
