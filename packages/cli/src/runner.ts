@@ -63,6 +63,26 @@ export interface RunOutcome {
   runDir: string;
 }
 
+/**
+ * Reads the gateway's event log. A process killed mid-write leaves a partial line, which
+ * must not discard the events recorded before it.
+ */
+function readInvocations(path: string): McpInvocation[] {
+  if (!existsSync(path)) return [];
+  const invocations: McpInvocation[] = [];
+  let unreadable = 0;
+  for (const line of readFileSync(path, "utf8").split("\n")) {
+    if (!line) continue;
+    try {
+      invocations.push(JSON.parse(line));
+    } catch {
+      unreadable++;
+    }
+  }
+  if (unreadable) console.warn(`warning: skipped ${unreadable} unreadable MCP event line(s)`);
+  return invocations;
+}
+
 export async function runAgent(
   config: TraceCageConfig,
   adapter: AgentAdapter,
@@ -105,6 +125,15 @@ export async function runAgent(
   };
   sink.saveRun(run);
 
+  // Events are copied out before the workspace diff, so they survive a later sandbox failure.
+  let traced: McpInvocation[] | undefined;
+  const persistInvocations = () => {
+    if (traced) return traced;
+    traced = readInvocations(join(outputDir, EVENTS_FILE));
+    for (const invocation of traced) sink.saveInvocation(run.id, invocation);
+    return traced;
+  };
+
   try {
     const result = await runSandbox(
       {
@@ -125,14 +154,7 @@ export async function runAgent(
       docker,
     );
 
-    const events = join(outputDir, EVENTS_FILE);
-    const invocations: McpInvocation[] = existsSync(events)
-      ? readFileSync(events, "utf8")
-          .split("\n")
-          .filter(Boolean)
-          .map((line) => JSON.parse(line))
-      : [];
-    for (const invocation of invocations) sink.saveInvocation(run.id, invocation);
+    const invocations = persistInvocations();
     sink.saveDiff(run.id, result.diff);
 
     const called = invocations.some((i) => i.method === "tools/call");
@@ -146,6 +168,7 @@ export async function runAgent(
     return { run, invocations, diff: result.diff, runDir: sink.runDir(run.id) };
   } catch (error) {
     run.status = "error";
+    persistInvocations();
     throw error;
   } finally {
     run.finishedAt = new Date().toISOString();
