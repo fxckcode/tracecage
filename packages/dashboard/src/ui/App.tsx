@@ -1,6 +1,7 @@
 import { BatchDetail, BatchesList } from "./Batches.js";
 import { RunDetail } from "./RunDetail.js";
 import { RunsList } from "./RunsList.js";
+import { Sidebar } from "./Sidebar.js";
 import { useHashRoute, useLiveEvents } from "./hooks.js";
 
 export function App() {
@@ -9,27 +10,16 @@ export function App() {
 
   return (
     <div className="shell">
-      <header className="topbar">
-        <a href="#/" className="brand">
-          TraceCage
-        </a>
-        <nav>
-          <a href="#/">Runs</a>
-          <a href="#/batches">Comparisons</a>
-        </nav>
-        <output className={`conn conn-${connection}`} aria-label={`connection: ${connection}`}>
-          {connection}
-        </output>
-      </header>
+      <Sidebar route={route} live={state} connection={connection} />
       <main>
         {route.name === "run" ? (
-          <RunDetail runId={route.id} live={state} />
+          <RunDetail key={route.id} runId={route.id} initialSpan={route.span} live={state} />
         ) : route.name === "batches" ? (
           <BatchesList />
         ) : route.name === "batch" ? (
-          <BatchDetail batchId={route.id} live={state} />
+          <BatchDetail key={route.id} batchId={route.id} live={state} />
         ) : (
-          <RunsList live={state} />
+          <RunsList agent={route.agent} live={state} />
         )}
       </main>
     </div>

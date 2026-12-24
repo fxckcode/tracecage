@@ -2,8 +2,8 @@ import type { BatchInfo, StoredInvocation, StoredWorkspaceDiff } from "@tracecag
 import { useEffect, useMemo, useState } from "react";
 import type { BatchEntry } from "../shared/api-types.js";
 import { api } from "./api.js";
-import { DiffView, InvocationTimeline, listRoles } from "./components.js";
-import { statusBadge } from "./lib/badges.js";
+import { AgentTile, DiffView, InvocationList, StatusText, listRoles } from "./components.js";
+import { runHref } from "./hooks.js";
 import { buildComparisonMatrix } from "./lib/compare.js";
 import { type UiState, formatTimestamp } from "./lib/state.js";
 
@@ -23,56 +23,71 @@ export function BatchesList() {
   }, []);
 
   return (
-    <section aria-label="Comparisons">
-      <h1>Comparisons</h1>
+    <section aria-label="Comparisons" className="page">
+      <div className="toolbar">
+        <h1>Comparisons</h1>
+      </div>
       {error && (
         <p role="alert" className="error-text">
           {error}
         </p>
       )}
-      <table role={listRoles.table} className="runs-table">
-        <thead role={listRoles.group}>
-          <tr role={listRoles.row}>
-            <th role={listRoles.header}>Batch</th>
-            <th role={listRoles.header}>Scenario</th>
-            <th role={listRoles.header}>Started</th>
-            <th role={listRoles.header}>Agents</th>
-            <th role={listRoles.header}>Status</th>
-          </tr>
-        </thead>
-        <tbody role={listRoles.group}>
-          {(batches ?? []).map((b) => (
-            <tr role={listRoles.row} key={b.batchId}>
-              <td role={listRoles.cell} data-label="Batch">
-                <a href={`#/batches/${encodeURIComponent(b.batchId)}`} className="mono">
-                  {b.batchId.slice(0, 8)}
-                </a>
-              </td>
-              <td role={listRoles.cell} data-label="Scenario">
-                {b.scenarioName}
-              </td>
-              <td role={listRoles.cell} data-label="Started">
-                {formatTimestamp(b.startedAt)}
-              </td>
-              <td role={listRoles.cell} data-label="Agents">
-                {b.agents.join(", ")}
-              </td>
-              <td role={listRoles.cell} data-label="Status" className="muted">
-                {b.statusCounts.success} ok · {b.statusCounts.error} err ·{" "}
-                {b.statusCounts.no_mcp_called} none
-                {b.statusCounts.running ? ` · ${b.statusCounts.running} running` : ""}
-              </td>
-            </tr>
-          ))}
-          {batches?.length === 0 && (
+      <div className="card table-wrap">
+        <table role={listRoles.table} className="runs-table">
+          <thead role={listRoles.group}>
             <tr role={listRoles.row}>
-              <td role={listRoles.cell} colSpan={5} className="empty">
-                No batches yet — run `tracecage run --agents a,b`.
-              </td>
+              <th role={listRoles.header}>Batch</th>
+              <th role={listRoles.header}>Scenario</th>
+              <th role={listRoles.header}>Started</th>
+              <th role={listRoles.header}>Agents</th>
+              <th role={listRoles.header}>Status</th>
             </tr>
-          )}
-        </tbody>
-      </table>
+          </thead>
+          <tbody role={listRoles.group}>
+            {(batches ?? []).map((b) => (
+              <tr role={listRoles.row} key={b.batchId}>
+                <td role={listRoles.cell} data-label="Batch">
+                  <a href={`#/batches/${encodeURIComponent(b.batchId)}`} className="mono row-link">
+                    {b.batchId.slice(0, 8)}
+                  </a>
+                </td>
+                <td role={listRoles.cell} data-label="Scenario">
+                  {b.scenarioName}
+                </td>
+                <td role={listRoles.cell} data-label="Started">
+                  {formatTimestamp(b.startedAt)}
+                </td>
+                <td role={listRoles.cell} data-label="Agents">
+                  <span className="run-agent">
+                    {b.agents.map((a) => (
+                      <AgentTile key={a} agent={a} />
+                    ))}
+                    <span className="sr-only">{b.agents.join(", ")}</span>
+                  </span>
+                </td>
+                <td role={listRoles.cell} data-label="Status" className="muted">
+                  {[
+                    [b.statusCounts.success, "success"],
+                    [b.statusCounts.error, "error"],
+                    [b.statusCounts.no_mcp_called, "no call"],
+                    [b.statusCounts.running, "running"],
+                  ]
+                    .filter(([count]) => count)
+                    .map(([count, label]) => `${count} ${label}`)
+                    .join(", ")}
+                </td>
+              </tr>
+            ))}
+            {batches?.length === 0 && (
+              <tr role={listRoles.row}>
+                <td role={listRoles.cell} colSpan={5} className="empty">
+                  No comparisons yet. Run a scenario with --agents claude,codex.
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
     </section>
   );
 }
@@ -106,18 +121,17 @@ function Inspector({ entry, live }: { entry: BatchEntry; live: UiState }) {
   }, [invocations, live.invocations, runId]);
 
   return (
-    <div>
-      <h2>
-        {entry.run.agent}{" "}
-        <span className={`badge badge-${statusBadge(entry.run).tone}`}>
-          {statusBadge(entry.run).label}
-        </span>{" "}
-        <a className="muted mono" href={`#/runs/${encodeURIComponent(runId)}`}>
-          {runId.slice(0, 8)}
+    <div className="card inspector">
+      <header>
+        <AgentTile agent={entry.run.agent} />
+        <h3>{entry.run.agent}</h3>
+        <StatusText run={entry.run} />
+        <a className="button push" href={runHref(runId)}>
+          Open run
         </a>
-      </h2>
-      <InvocationTimeline invocations={shownInvocations} />
-      <h3>Workspace diff</h3>
+      </header>
+      <InvocationList invocations={shownInvocations} />
+      <h4>Workspace diff</h4>
       <DiffView diff={diff} />
     </div>
   );
@@ -161,11 +175,14 @@ export function BatchDetail({ batchId, live }: { batchId: string; live: UiState 
 
   if (error)
     return (
-      <p role="alert" className="error-text">
-        {error}
-      </p>
+      <section className="blank">
+        <h1>The comparison could not be loaded</h1>
+        <p role="alert" className="mono error-text">
+          {error}
+        </p>
+      </section>
     );
-  if (!shown) return <p className="empty">Loading…</p>;
+  if (!shown) return <p className="blank muted">Loading comparison</p>;
 
   const rows = buildComparisonMatrix(shown);
   const clamp = (i: number) => Math.max(0, Math.min(i, shown.length - 1));
@@ -173,23 +190,30 @@ export function BatchDetail({ batchId, live }: { batchId: string; live: UiState 
   const rightEntry = shown[clamp(right === left ? (left + 1) % shown.length : right)];
 
   return (
-    <section aria-label="Batch comparison">
-      <p>
-        <a href="#/batches">← all comparisons</a>
-      </p>
-      <h1>
-        {scenario} <span className="muted mono">batch {batchId.slice(0, 8)}</span>
-      </h1>
+    <section aria-label="Batch comparison" className="page">
+      <div className="run-title">
+        <a href="#/batches" className="muted">
+          Comparisons
+        </a>
+        <span className="muted" aria-hidden="true">
+          /
+        </span>
+        <h1>{scenario}</h1>
+        <span className="muted mono">batch {batchId.slice(0, 8)}</span>
+      </div>
 
-      {/* biome-ignore lint/a11y/noNoninteractiveTabindex: keyboard users can scroll wide batches */}
-      <section className="matrix-scroll" aria-label="Agent metrics" tabIndex={0}>
+      {/* biome-ignore lint/a11y/noNoninteractiveTabindex: allow keyboard scrolling of wide batches */}
+      <section className="card table-wrap matrix-scroll" aria-label="Agent metrics" tabIndex={0}>
         <table className="matrix">
           <thead>
             <tr>
               <th />
               {shown.map((e) => (
                 <th key={e.run.id}>
-                  <a href={`#/runs/${encodeURIComponent(e.run.id)}`}>{e.run.agent}</a>
+                  <a href={runHref(e.run.id)} className="run-agent">
+                    <AgentTile agent={e.run.agent} />
+                    {e.run.agent}
+                  </a>
                 </th>
               ))}
             </tr>
@@ -206,7 +230,7 @@ export function BatchDetail({ batchId, live }: { batchId: string; live: UiState 
                     }
                   >
                     {cell.badge ? (
-                      <span className={`badge badge-${cell.badge}`}>{cell.text}</span>
+                      <span className={`status status-${cell.badge}`}>{cell.text}</span>
                     ) : (
                       cell.text
                     )}
@@ -217,6 +241,7 @@ export function BatchDetail({ batchId, live }: { batchId: string; live: UiState 
           </tbody>
         </table>
       </section>
+
       <h2>Side by side</h2>
       <div className="toolbar">
         {(

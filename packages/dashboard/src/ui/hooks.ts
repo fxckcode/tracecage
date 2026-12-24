@@ -2,7 +2,7 @@ import { useEffect, useReducer, useState } from "react";
 import type { SseEventName } from "../shared/api-types.js";
 import { type LiveEvent, type UiState, applySseEvent, emptyUiState } from "./lib/state.js";
 
-export type ConnectionState = "live" | "reconnecting";
+export type ConnectionState = "connecting" | "live" | "reconnecting";
 
 const SSE_EVENTS: SseEventName[] = ["run.updated", "invocation.created", "run_event.created"];
 
@@ -13,7 +13,7 @@ const SSE_EVENTS: SseEventName[] = ["run.updated", "invocation.created", "run_ev
  */
 export function useLiveEvents(): { state: UiState; connection: ConnectionState } {
   const [state, dispatch] = useReducer(applySseEvent, emptyUiState);
-  const [connection, setConnection] = useState<ConnectionState>("reconnecting");
+  const [connection, setConnection] = useState<ConnectionState>("connecting");
 
   useEffect(() => {
     const source = new EventSource("/api/events");
@@ -32,18 +32,29 @@ export function useLiveEvents(): { state: UiState; connection: ConnectionState }
 }
 
 export type Route =
-  | { name: "runs" }
-  | { name: "run"; id: string }
+  | { name: "runs"; agent?: string }
+  | { name: "run"; id: string; span?: string }
   | { name: "batches" }
   | { name: "batch"; id: string };
 
 export function parseHash(hash: string): Route {
-  const b = /^#\/batches\/([^/]+)/.exec(hash);
+  const query = new URLSearchParams(hash.split("?")[1] ?? "");
+  const b = /^#\/batches\/([^/?]+)/.exec(hash);
   if (b?.[1]) return { name: "batch", id: decodeURIComponent(b[1]) };
   if (hash.startsWith("#/batches")) return { name: "batches" };
-  const m = /^#\/runs\/([^/]+)/.exec(hash);
-  if (m?.[1]) return { name: "run", id: decodeURIComponent(m[1]) };
-  return { name: "runs" };
+  const m = /^#\/runs\/([^/?]+)/.exec(hash);
+  if (m?.[1]) {
+    const span = query.get("span");
+    const id = decodeURIComponent(m[1]);
+    return span ? { name: "run", id, span } : { name: "run", id };
+  }
+  const agent = query.get("agent");
+  return agent ? { name: "runs", agent } : { name: "runs" };
+}
+
+export function runHref(id: string, span?: string): string {
+  const base = `#/runs/${encodeURIComponent(id)}`;
+  return span ? `${base}?span=${encodeURIComponent(span)}` : base;
 }
 
 export function useHashRoute(): Route {

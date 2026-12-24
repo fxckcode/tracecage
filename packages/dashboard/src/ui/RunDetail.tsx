@@ -1,168 +1,285 @@
-import type {
-  Run,
-  RunEvent,
-  RunSummary,
-  StoredInvocation,
-  StoredWorkspaceDiff,
-} from "@tracecage/core";
-import { useEffect, useMemo, useRef, useState } from "react";
+import type { Run, RunEvent, StoredInvocation, StoredWorkspaceDiff } from "@tracecage/core";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { InvocationDetail, RunOverview, type RunTab, ServerDetail } from "./SpanDetail.js";
+import { TraceTree } from "./TraceTree.js";
 import { api } from "./api.js";
-import { DiffView, InvocationTimeline } from "./components.js";
-import { statusBadge } from "./lib/badges.js";
-import { type UiState, formatDuration, formatMs, formatTimestamp } from "./lib/state.js";
+import { AgentTile, StatusText } from "./components.js";
+import { runHref } from "./hooks.js";
+import { shortId } from "./lib/runs.js";
+import { type UiState, formatMs, formatTimestamp } from "./lib/state.js";
+import {
+  DIFF_SPAN_ID,
+  RUN_SPAN_ID,
+  type Span,
+  type TraceFilter,
+  type TraceGrouping,
+  buildTrace,
+  defaultSpanId,
+  flattenTrace,
+  traceStats,
+} from "./lib/trace.js";
 
-type LogFilter = "all" | "stdout" | "stderr";
+function mergeById<T extends { id: number }>(stored: T[], live: T[] | undefined): T[] {
+  const seen = new Map(stored.map((item) => [item.id, item]));
+  for (const item of live ?? []) seen.set(item.id, item);
+  return [...seen.values()].sort((a, b) => a.id - b.id);
+}
 
-function Logs({ events }: { events: RunEvent[] }) {
-  const [filter, setFilter] = useState<LogFilter>("all");
-  const bottomRef = useRef<HTMLDivElement>(null);
-  const shown = events.filter((e) => filter === "all" || e.type === filter);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: re-scroll whenever the shown list changes
+/** Ticks once per second while `active`, so a running trace keeps growing. */
+function useNow(active: boolean): number {
+  const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ block: "end" });
-  }, [shown.length]);
+    if (!active) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [active]);
+  return now;
+}
+
+function Stat({ label, children, tone }: { label: string; children: ReactNode; tone?: string }) {
   return (
     <div>
-      <div className="toolbar">
-        {(["all", "stdout", "stderr"] as LogFilter[]).map((f) => (
-          <button
-            key={f}
-            type="button"
-            className={filter === f ? "chip chip-active" : "chip"}
-            onClick={() => setFilter(f)}
-            aria-pressed={filter === f}
-          >
-            {f}
-          </button>
-        ))}
-      </div>
-      <div className="logs" role="log">
-        {shown.length === 0 && <p className="empty">No log events.</p>}
-        {shown.map((e) => (
-          <div key={e.id} className={`log-line log-${e.type}`}>
-            <span className="muted">{formatTimestamp(e.createdAt)}</span>{" "}
-            <span className="log-type">{e.type}</span>{" "}
-            <span>{e.message ?? (e.data !== null ? JSON.stringify(e.data) : "")}</span>
-          </div>
-        ))}
-        <div ref={bottomRef} />
-      </div>
+      <dt>{label}</dt>
+      <dd className={tone}>{children}</dd>
     </div>
   );
 }
 
-type Tab = "invocations" | "diff" | "logs";
-
-export function RunDetail({ runId, live }: { runId: string; live: UiState }) {
-  const [tab, setTab] = useState<Tab>("invocations");
+export function RunDetail({
+  runId,
+  initialSpan,
+  live,
+}: {
+  runId: string;
+  initialSpan?: string;
+  live: UiState;
+}) {
   const [run, setRun] = useState<Run | null>(null);
-  const [summary, setSummary] = useState<RunSummary | null>(null);
   const [invocations, setInvocations] = useState<StoredInvocation[]>([]);
   const [events, setEvents] = useState<RunEvent[]>([]);
   const [diff, setDiff] = useState<StoredWorkspaceDiff | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const [picked, setPicked] = useState(initialSpan);
+  const [tab, setTab] = useState<RunTab>("overview");
+  const [filter, setFilter] = useState<TraceFilter>("all");
+  const [groupBy, setGroupBy] = useState<TraceGrouping>("server");
+  const [timeline, setTimeline] = useState(false);
+  const [showDetail, setShowDetail] = useState(initialSpan !== undefined);
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
+
   useEffect(() => {
     let cancelled = false;
-    Promise.all([
-      api.getRun(runId),
-      api.listInvocations(runId),
-      api.listEvents(runId),
-      api.getDiff(runId),
-    ])
-      .then(([detail, inv, ev, d]) => {
+    Promise.all([api.getRun(runId), api.listInvocations(runId), api.listEvents(runId)])
+      .then(([detail, inv, ev]) => {
         if (cancelled) return;
         setRun(detail.run);
-        setSummary(detail.summary);
         setInvocations(inv.invocations);
         setEvents(ev.events);
-        setDiff(d.diff);
       })
-      .catch((e) => !cancelled && setError(String(e)));
+      .catch((e) => !cancelled && setError(e instanceof Error ? e.message : String(e)));
     return () => {
       cancelled = true;
     };
   }, [runId]);
 
   // Merge live updates for the open run.
-  const liveRun = live.runs.find((r) => r.id === runId);
-  const shownRun = liveRun ?? run;
-  const shownSummary = live.summaries[runId] ?? summary;
-  const shownInvocations = useMemo(() => {
-    const seen = new Map(invocations.map((i) => [i.id, i]));
-    for (const i of live.invocations[runId] ?? []) seen.set(i.id, i);
-    return [...seen.values()].sort((a, b) => a.createdAt - b.createdAt || a.id - b.id);
-  }, [invocations, live.invocations, runId]);
-  const shownEvents = useMemo(() => {
-    const seen = new Map(events.map((e) => [e.id, e]));
-    for (const e of live.events[runId] ?? []) seen.set(e.id, e);
-    return [...seen.values()].sort((a, b) => a.id - b.id);
-  }, [events, live.events, runId]);
+  const shownRun = live.runs.find((r) => r.id === runId) ?? run;
+  const finishedAt = shownRun?.finishedAt ?? null;
+  const liveInvocations = live.invocations[runId];
+  const liveEvents = live.events[runId];
+  const shownInvocations = useMemo(
+    () => mergeById(invocations, liveInvocations),
+    [invocations, liveInvocations],
+  );
+  const shownEvents = useMemo(() => mergeById(events, liveEvents), [events, liveEvents]);
+
+  // The diff has no SSE event and is stored when the run ends, so read it again then.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: finishedAt is the refresh signal
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .getDiff(runId)
+      .then((d) => !cancelled && setDiff(d.diff))
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [runId, finishedAt]);
+
+  const now = useNow(shownRun?.status === "running");
+  const stats = useMemo(() => traceStats(shownInvocations), [shownInvocations]);
 
   if (error)
     return (
-      <p role="alert" className="error-text">
-        {error}
-      </p>
+      <section className="blank" aria-label="Run detail">
+        <h1>{error === "run not found" ? "Run not found" : "The run could not be loaded"}</h1>
+        <p className="mono muted">{error === "run not found" ? runId : error}</p>
+        <a className="button" href="#/">
+          Back to runs
+        </a>
+      </section>
     );
-  if (!shownRun) return <p className="empty">Loading…</p>;
+  if (!shownRun) return <p className="blank muted">Loading run</p>;
 
-  const badge = statusBadge(shownRun);
+  const root = buildTrace(shownRun, shownInvocations, { filter, groupBy, now });
+  const rows = flattenTrace(root, collapsed);
+  const diffText = diff ? `+${diff.filesAdded} ~${diff.filesModified} -${diff.filesDeleted}` : "—";
+  if (diff && filter === "all") {
+    const span: Span = {
+      id: DIFF_SPAN_ID,
+      kind: "diff",
+      label: "Workspace diff",
+      start: root.end,
+      end: root.end,
+      latencyMs: null,
+      failed: false,
+      invocation: null,
+      children: [],
+    };
+    rows.push({ span, depth: 1 });
+  }
+
+  // Look the selection up in the unfiltered tree: hiding its row must not close the detail.
+  const everything = flattenTrace(buildTrace(shownRun, shownInvocations, { now }));
+  const find = (id: string | undefined) => everything.find((r) => r.span.id === id)?.span;
+  const onDiff = picked === DIFF_SPAN_ID;
+  const span =
+    (onDiff ? find(RUN_SPAN_ID) : find(picked)) ?? find(defaultSpanId(shownInvocations)) ?? root;
+  const selected = onDiff ? DIFF_SPAN_ID : span.id;
+
+  const select = (id: string) => {
+    setPicked(id);
+    setTab(id === DIFF_SPAN_ID ? "diff" : "overview");
+    setShowDetail(true);
+    // Keeps the address shareable without adding a history entry per row.
+    history.replaceState(null, "", runHref(runId, id));
+  };
+  const toggle = (id: string) =>
+    setCollapsed((current) => {
+      const next = new Set(current);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+
+  const total = root.end - root.start;
+  const share = total > 0 ? `, ${Math.round((stats.mcpMs / total) * 100)}%` : "";
+
   return (
-    <section aria-label="Run detail">
-      <p>
-        <a href="#/">← all runs</a>
-      </p>
-      <header className="run-header">
-        <h1>
-          {shownRun.scenarioName} <span className={`badge badge-${badge.tone}`}>{badge.label}</span>
-        </h1>
-        <div className="kv">
-          <span>agent</span>
-          <span>
-            {shownRun.agent}
-            {shownRun.agentVersion ? `@${shownRun.agentVersion}` : ""}
+    <section aria-label="Run detail" className="run">
+      <header className="run-head">
+        <div className="run-title">
+          <a href="#/" className="muted">
+            Runs
+          </a>
+          <span className="muted" aria-hidden="true">
+            /
           </span>
-          <span>started</span>
-          <span>{formatTimestamp(shownRun.startedAt)}</span>
-          <span>duration</span>
-          <span>{formatDuration(shownRun.startedAt, shownRun.finishedAt)}</span>
-          <span>exit code</span>
-          <span>{shownRun.exitCode ?? "—"}</span>
-          <span>calls</span>
-          <span>{shownSummary?.invocationCount ?? "—"}</span>
-          <span>errors</span>
-          <span>{shownSummary?.errorCount ?? "—"}</span>
-          <span>avg latency</span>
-          <span>{formatMs(shownSummary?.avgLatencyMs)}</span>
-          <span>p95 latency</span>
-          <span>{formatMs(shownSummary?.p95LatencyMs)}</span>
-          {shownRun.errorMessage && (
-            <>
-              <span>error</span>
-              <span className="error-text">{shownRun.errorMessage}</span>
-            </>
+          <h1 className="ellipsis">{shownRun.scenarioName}</h1>
+          <StatusText run={shownRun} />
+          <span className="run-agent">
+            <AgentTile agent={shownRun.agent} />
+            {shownRun.agent}
+          </span>
+          <span className="mono muted">{formatTimestamp(shownRun.startedAt)}</span>
+          <span className="mono muted" title={shownRun.id}>
+            {shortId(shownRun.id)}
+          </span>
+          {shownRun.batchId && (
+            <a className="button push" href={`#/batches/${encodeURIComponent(shownRun.batchId)}`}>
+              Compare batch
+            </a>
           )}
         </div>
+        <dl className="stats">
+          <Stat label="Tool calls">{stats.toolCalls}</Stat>
+          <Stat label="Errors" tone={stats.errors > 0 ? "error-text" : undefined}>
+            {stats.errors}
+          </Stat>
+          <Stat label="Duration">{formatMs(total)}</Stat>
+          <Stat label="Time in MCP">
+            {shownInvocations.length > 0 ? `${formatMs(stats.mcpMs)}${share}` : "—"}
+          </Stat>
+          <Stat label="P95 tool latency">{formatMs(stats.p95ToolMs)}</Stat>
+          <Stat label="Files">{diffText}</Stat>
+          <Stat label="Exit code">{shownRun.exitCode ?? "—"}</Stat>
+        </dl>
       </header>
 
-      <nav className="tabs" aria-label="Run sections">
-        {(["invocations", "diff", "logs"] as Tab[]).map((t) => (
-          <button
-            key={t}
-            type="button"
-            className={tab === t ? "chip chip-active" : "chip"}
-            aria-pressed={tab === t}
-            onClick={() => setTab(t)}
-          >
-            {t}
+      <div className={`trace ${timeline ? "trace-wide" : ""} ${showDetail ? "show-detail" : ""}`}>
+        <div className="trace-tree">
+          <div className="trace-bar">
+            <h2>Trace</h2>
+            <select
+              aria-label="Show"
+              value={filter}
+              onChange={(e) => setFilter(e.target.value as TraceFilter)}
+            >
+              <option value="all">All spans</option>
+              <option value="calls">Tool calls</option>
+              <option value="errors">Errors</option>
+            </select>
+            <select
+              aria-label="Group"
+              value={groupBy}
+              onChange={(e) => setGroupBy(e.target.value as TraceGrouping)}
+            >
+              <option value="server">By server</option>
+              <option value="time">By time</option>
+            </select>
+            <button
+              type="button"
+              className="button timeline-toggle"
+              aria-pressed={timeline}
+              onClick={() => setTimeline((t) => !t)}
+            >
+              Timeline
+            </button>
+          </div>
+          <TraceTree
+            rows={rows}
+            root={root}
+            selected={selected}
+            collapsed={collapsed}
+            onSelect={select}
+            onToggle={toggle}
+          />
+          {filter !== "all" && root.children.length === 0 && (
+            <p className="empty tree-empty">
+              {filter === "calls" ? "No tool calls recorded." : "No failed requests."}
+            </p>
+          )}
+        </div>
+        <div className="trace-detail">
+          <button type="button" className="button back" onClick={() => setShowDetail(false)}>
+            Back to trace
           </button>
-        ))}
-      </nav>
-
-      {tab === "invocations" && <InvocationTimeline invocations={shownInvocations} />}
-      {tab === "diff" && <DiffView diff={diff} />}
-      {tab === "logs" && <Logs events={shownEvents} />}
+          {span.invocation ? (
+            <InvocationDetail
+              key={span.id}
+              span={span}
+              inv={span.invocation}
+              run={shownRun}
+              siblings={shownInvocations}
+            />
+          ) : span.kind === "server" ? (
+            <ServerDetail span={span} invocations={shownInvocations} />
+          ) : (
+            <RunOverview
+              run={shownRun}
+              span={span}
+              tab={tab}
+              onTab={(next) => {
+                select(next === "diff" ? DIFF_SPAN_ID : RUN_SPAN_ID);
+                setTab(next);
+              }}
+              invocations={shownInvocations}
+              events={shownEvents}
+              diff={diff}
+            />
+          )}
+        </div>
+      </div>
     </section>
   );
 }

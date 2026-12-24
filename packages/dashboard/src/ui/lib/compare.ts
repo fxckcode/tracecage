@@ -51,7 +51,7 @@ export function buildComparisonMatrix(entries: BatchEntry[]): ComparisonRow[] {
       }),
     },
     {
-      label: "MCP calls",
+      label: "MCP requests",
       cells: cols.map((e) => ({ text: String(e.summary.invocationCount) })),
     },
     {

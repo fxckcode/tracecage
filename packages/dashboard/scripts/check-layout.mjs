@@ -11,7 +11,7 @@ async function checkLayout(selector) {
   await page.waitForSelector(selector);
   const clipped = await page.evaluate(() => {
     const elements = document.querySelectorAll(
-      "html, .invocation, .invocation-head, .latency, .latency-label, .kv, .badge, td",
+      "html, .tree-row, .tree-time, .stats, .request-list a, .request-list .mono, .status, td",
     );
     return [...elements]
       .filter((el) => el.scrollWidth > el.clientWidth + 1)
@@ -47,16 +47,16 @@ try {
     await page.goto(`${base}#/`);
     await checkList(width === 400);
     await page.locator("tr").filter({ hasText: "Error · tool" }).locator("a").first().click();
-    await checkLayout(".invocation-head .badge-error");
-    await page.locator(".invocation-head").first().click();
-    await checkLayout(".invocation-detail");
+    await checkLayout(".tree-failed .tree-time");
+    await page.locator(".tree-failed").first().click();
+    await checkLayout(".detail-head .status-error");
 
     await page.goto(`${base}#/batches`);
     await checkList(width === 400);
     await page.locator(".runs-table tbody a").first().click();
     await page.getByLabel("left agent").selectOption({ label: "claude" });
     await page.getByLabel("right agent").selectOption({ label: "codex" });
-    await checkLayout(".compare-grid .invocation-head .badge-error");
+    await checkLayout(".compare-grid .request-list .status-error");
     const matrix = page.locator(".matrix-scroll");
     assert.ok(
       await matrix.evaluate((el) => {
