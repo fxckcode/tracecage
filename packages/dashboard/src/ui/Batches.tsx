@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { BatchEntry } from "../shared/api-types.js";
 import { api } from "./api.js";
 import { DiffView, InvocationTimeline } from "./components.js";
+import { statusBadge } from "./lib/badges.js";
 import { buildComparisonMatrix } from "./lib/compare.js";
 import { type UiState, formatTimestamp } from "./lib/state.js";
 
@@ -71,7 +72,8 @@ export function BatchesList() {
 }
 
 /** One inspector column: a run's invocations and diff for side-by-side view. */
-function Inspector({ runId, live }: { runId: string; live: UiState }) {
+function Inspector({ entry, live }: { entry: BatchEntry; live: UiState }) {
+  const runId = entry.run.id;
   const [invocations, setInvocations] = useState<StoredInvocation[]>([]);
   const [diff, setDiff] = useState<StoredWorkspaceDiff | null>(null);
 
@@ -99,8 +101,14 @@ function Inspector({ runId, live }: { runId: string; live: UiState }) {
 
   return (
     <div>
-      <h2 className="mono">
-        <a href={`#/runs/${encodeURIComponent(runId)}`}>{runId.slice(0, 24)}</a>
+      <h2>
+        {entry.run.agent}{" "}
+        <span className={`badge badge-${statusBadge(entry.run).tone}`}>
+          {statusBadge(entry.run).label}
+        </span>{" "}
+        <a className="muted mono" href={`#/runs/${encodeURIComponent(runId)}`}>
+          {runId.slice(0, 8)}
+        </a>
       </h2>
       <InvocationTimeline invocations={shownInvocations} />
       <h3>Workspace diff</h3>
@@ -134,13 +142,15 @@ export function BatchDetail({ batchId, live }: { batchId: string; live: UiState 
   // Apply live run.updated events for members of this batch.
   const shown = useMemo(() => {
     if (!entries) return null;
-    return entries.map((entry) => {
-      const liveRun = live.runs.find((r) => r.id === entry.run.id && r.batchId === batchId);
-      const liveSummary = live.summaries[entry.run.id];
-      return liveRun || liveSummary
-        ? { ...entry, run: liveRun ?? entry.run, summary: liveSummary ?? entry.summary }
-        : entry;
-    });
+    return entries
+      .map((entry) => {
+        const liveRun = live.runs.find((r) => r.id === entry.run.id && r.batchId === batchId);
+        const liveSummary = live.summaries[entry.run.id];
+        return liveRun || liveSummary
+          ? { ...entry, run: liveRun ?? entry.run, summary: liveSummary ?? entry.summary }
+          : entry;
+      })
+      .sort((a, b) => a.run.startedAt - b.run.startedAt);
   }, [entries, live.runs, live.summaries, batchId]);
 
   if (error)
@@ -222,8 +232,8 @@ export function BatchDetail({ batchId, live }: { batchId: string; live: UiState 
         ))}
       </div>
       <div className="compare-grid">
-        {leftEntry && <Inspector runId={leftEntry.run.id} live={live} />}
-        {rightEntry && <Inspector runId={rightEntry.run.id} live={live} />}
+        {leftEntry && <Inspector entry={leftEntry} live={live} />}
+        {rightEntry && <Inspector entry={rightEntry} live={live} />}
       </div>
     </section>
   );

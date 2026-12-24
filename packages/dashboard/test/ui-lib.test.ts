@@ -157,6 +157,7 @@ describe("buildComparisonMatrix", () => {
     p95?: number | null;
     exit?: number | null;
     diff?: { filesAdded: number; filesModified: number; filesDeleted: number } | null;
+    startedAt?: number;
   }) => ({
     run: {
       id: `r-${over.agent}`,
@@ -168,7 +169,7 @@ describe("buildComparisonMatrix", () => {
       status: over.status ?? "success",
       errorClass: (over.errorClass ?? null) as never,
       errorMessage: null,
-      startedAt: 1000,
+      startedAt: over.startedAt ?? 1000,
       finishedAt: 2000,
       updatedAt: 2000,
       exitCode: over.exit === undefined ? 0 : over.exit,
@@ -186,15 +187,9 @@ describe("buildComparisonMatrix", () => {
   });
 
   test("produces one cell per agent per row with status badges and metrics", () => {
+    // Passed newest-first (as the API returns); matrix must reorder by launch order.
     const entries = [
-      entry({
-        agent: "claude",
-        calls: 2,
-        tools: ["echo"],
-        avg: 10,
-        p95: 15,
-        diff: { filesAdded: 1, filesModified: 0, filesDeleted: 0 },
-      }),
+      entry({ agent: "opencode", status: "no_mcp_called", startedAt: 3000 }),
       entry({
         agent: "codex",
         status: "error",
@@ -204,8 +199,17 @@ describe("buildComparisonMatrix", () => {
         avg: 50,
         p95: 50,
         exit: 1,
+        startedAt: 2000,
       }),
-      entry({ agent: "opencode", status: "no_mcp_called" }),
+      entry({
+        agent: "claude",
+        calls: 2,
+        tools: ["echo"],
+        avg: 10,
+        p95: 15,
+        diff: { filesAdded: 1, filesModified: 0, filesDeleted: 0 },
+        startedAt: 1000,
+      }),
     ];
     const rows = buildComparisonMatrix(entries);
     const labels = rows.map((r) => r.label);

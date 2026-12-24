@@ -37,44 +37,45 @@ function metricRow(label: string, values: (number | null)[]): ComparisonRow {
   };
 }
 
-/** Builds the comparison matrix rows for a batch (one column per agent). */
+/** Builds the comparison matrix rows for a batch (one column per agent, launch order). */
 export function buildComparisonMatrix(entries: BatchEntry[]): ComparisonRow[] {
+  const cols = [...entries].sort((a, b) => a.run.startedAt - b.run.startedAt);
   const diffText = (d: BatchEntry["diff"]) =>
     d ? `+${d.filesAdded} ~${d.filesModified} -${d.filesDeleted}` : "—";
   return [
     {
       label: "Status",
-      cells: entries.map((e) => {
+      cells: cols.map((e) => {
         const badge = statusBadge(e.run);
         return { text: badge.label, badge: badge.tone };
       }),
     },
     {
       label: "MCP calls",
-      cells: entries.map((e) => ({ text: String(e.summary.invocationCount) })),
+      cells: cols.map((e) => ({ text: String(e.summary.invocationCount) })),
     },
     {
       label: "Tools",
-      cells: entries.map((e) => ({ text: e.summary.toolsInvoked.join(", ") || "—" })),
+      cells: cols.map((e) => ({ text: e.summary.toolsInvoked.join(", ") || "—" })),
     },
     metricRow(
       "Avg latency",
-      entries.map((e) => e.summary.avgLatencyMs),
+      cols.map((e) => e.summary.avgLatencyMs),
     ),
     metricRow(
       "P95 latency",
-      entries.map((e) => e.summary.p95LatencyMs),
+      cols.map((e) => e.summary.p95LatencyMs),
     ),
     {
       label: "Duration",
-      cells: entries.map((e) => ({
+      cells: cols.map((e) => ({
         text: formatDuration(e.run.startedAt, e.run.finishedAt),
       })),
     },
-    { label: "Diff", cells: entries.map((e) => ({ text: diffText(e.diff) })) },
+    { label: "Diff", cells: cols.map((e) => ({ text: diffText(e.diff) })) },
     {
       label: "Exit code",
-      cells: entries.map((e) => ({ text: e.run.exitCode === null ? "—" : String(e.run.exitCode) })),
+      cells: cols.map((e) => ({ text: e.run.exitCode === null ? "—" : String(e.run.exitCode) })),
     },
   ];
 }
