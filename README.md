@@ -1,12 +1,12 @@
 # TraceCage
 
-![TraceCage](docs/assets/banner.svg)
+![TraceCage — Local QA for MCP servers, skills and plugins](docs/assets/banner.svg)
 
 **Local Docker QA lab for MCPs, skills, and plugins across CLI agents.**
 
 [![CI](https://github.com/fxckcode/tracecage/actions/workflows/ci.yml/badge.svg)](https://github.com/fxckcode/tracecage/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-3fb950.svg)](LICENSE)
-![tested with TraceCage](docs/assets/badge.svg)
+[![License: MIT](https://img.shields.io/badge/License-MIT-121212.svg)](LICENSE)
+[![tested with TraceCage](docs/assets/badge.svg)](docs/branding.md)
 
 ## Why
 
