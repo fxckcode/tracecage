@@ -13,13 +13,14 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      issues: write
       pull-requests: write
     outputs:
       created: ${{ steps.release.outputs.release_created }}
       tag: ${{ steps.release.outputs.tag_name }}
     steps:
       - id: release
-        uses: googleapis/release-please-action@v4
+        uses: googleapis/release-please-action@5c625bfb5d1ff62eadeeb3772007f7f66fdcf071 # v4.4.1
         with:
           config-file: .github/release-please-config.json
           manifest-file: .github/release-please-manifest.json
@@ -32,11 +33,11 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ needs.release.outputs.tag }}
       - name: Log in to GHCR
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -64,17 +65,42 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ needs.release.outputs.tag }}
-      - uses: actions/setup-node@v4
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
+      - name: Install and build CLI package
+        run: |
+          bun install --frozen-lockfile
+          bun run build
       - name: Validate publishable package
         env:
           TAG: ${{ needs.release.outputs.tag }}
         run: |
-          node -e 'const p=require("./packages/cli/package.json"); if (p.private || p.version !== process.env.TAG.slice(1) || Object.values(p.dependencies || {}).some(v => v.startsWith("workspace:"))) { throw new Error("CLI is private, version differs from tag, or workspace dependencies are not publishable"); }'
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const p = require("./package.json");
+            const expectedVersion = process.env.TAG.slice(1);
+            const hasWorkspaceDep = Object.values(p.dependencies || {}).some((v) => v.startsWith("workspace:"));
+            const binRel = p.bin && p.bin.tracecage;
+            const binPath = binRel ? path.resolve(binRel) : "";
+            if (
+              p.name !== "tracecage" ||
+              p.private ||
+              p.version !== expectedVersion ||
+              hasWorkspaceDep ||
+              !binPath ||
+              !fs.existsSync(binPath)
+            ) {
+              throw new Error("CLI package failed publish preflight");
+            }
+          '
+          npm pack --dry-run
+        working-directory: packages/cli
       - name: Publish to npm using trusted publishing
         run: npm publish --access public
         working-directory: packages/cli
