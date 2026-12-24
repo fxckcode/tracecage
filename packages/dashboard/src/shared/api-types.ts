@@ -1,0 +1,71 @@
+import type {
+  BatchInfo,
+  ChangeCursor,
+  Run,
+  RunEvent,
+  RunSummary,
+  StoredInvocation,
+  StoredWorkspaceDiff,
+} from "@tracecage/core";
+
+export interface RunWithSummary {
+  run: Run;
+  summary: RunSummary;
+}
+
+export interface RunsResponse {
+  runs: RunWithSummary[];
+}
+
+export interface RunDetailResponse {
+  run: Run;
+  summary: RunSummary;
+}
+
+export interface InvocationsResponse {
+  invocations: StoredInvocation[];
+}
+
+export interface RunEventsResponse {
+  events: RunEvent[];
+}
+
+export interface DiffResponse {
+  diff: StoredWorkspaceDiff | null;
+}
+
+export interface BatchesResponse {
+  batches: BatchInfo[];
+}
+
+export interface DiffCounts {
+  filesAdded: number;
+  filesModified: number;
+  filesDeleted: number;
+}
+
+export interface BatchEntry {
+  run: Run;
+  summary: RunSummary;
+  diff: DiffCounts | null;
+}
+
+export interface BatchResponse {
+  batchId: string;
+  scenarioName: string;
+  entries: BatchEntry[];
+}
+
+export interface ErrorResponse {
+  error: string;
+}
+
+/** SSE event names and their JSON payload shapes on /api/events. */
+export interface SseEventMap {
+  ready: { cursor: ChangeCursor };
+  "run.updated": RunWithSummary;
+  "invocation.created": StoredInvocation;
+  "run_event.created": RunEvent;
+}
+
+export type SseEventName = keyof SseEventMap;

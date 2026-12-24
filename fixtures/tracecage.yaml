@@ -1,0 +1,18 @@
+# Sample scenario exercising both reference MCP servers.
+# Run from the repo root:  tracecage run --config fixtures/tracecage.yaml
+version: 1
+name: fixture-smoke
+agents: [claude]
+workspace: ./workspace
+prompt: "Call the echo tool on both ref-stdio and ref-http with the text 'hello from tracecage'"
+timeout_seconds: 300
+mcp_servers:
+  - name: ref-stdio
+    transport: stdio
+    command: bun
+    args: ["./mcp/stdio-server.ts"]
+  - name: ref-http
+    transport: streamable_http
+    url: http://localhost:8787/mcp
+skills: []
+plugins: []
