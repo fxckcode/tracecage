@@ -1,4 +1,5 @@
 import { BatchDetail, BatchesList } from "./Batches.js";
+import { CallsList } from "./CallsList.js";
 import { RunDetail } from "./RunDetail.js";
 import { RunsList } from "./RunsList.js";
 import { Sidebar } from "./Sidebar.js";
@@ -14,6 +15,8 @@ export function App() {
       <main>
         {route.name === "run" ? (
           <RunDetail key={route.id} runId={route.id} initialSpan={route.span} live={state} />
+        ) : route.name === "calls" ? (
+          <CallsList server={route.server} tool={route.tool} live={state} />
         ) : route.name === "batches" ? (
           <BatchesList />
         ) : route.name === "batch" ? (

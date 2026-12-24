@@ -6,7 +6,7 @@ import { api } from "./api.js";
 import { AgentTile, StatusText } from "./components.js";
 import { runHref } from "./hooks.js";
 import { shortId } from "./lib/runs.js";
-import { type UiState, formatMs, formatTimestamp } from "./lib/state.js";
+import { type UiState, formatMs, formatStarted } from "./lib/state.js";
 import {
   DIFF_SPAN_ID,
   RUN_SPAN_ID,
@@ -181,7 +181,7 @@ export function RunDetail({
             <AgentTile agent={shownRun.agent} />
             {shownRun.agent}
           </span>
-          <span className="mono muted">{formatTimestamp(shownRun.startedAt)}</span>
+          <span className="mono muted">{formatStarted(shownRun.startedAt)}</span>
           <span className="mono muted" title={shownRun.id}>
             {shortId(shownRun.id)}
           </span>

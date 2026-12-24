@@ -3,7 +3,12 @@ import type { Run, StoredInvocation } from "@tracecage/core";
 import { statusBadge } from "../src/ui/lib/badges.js";
 import { buildComparisonMatrix } from "../src/ui/lib/compare.js";
 import { splitUnifiedDiff } from "../src/ui/lib/diff.js";
-import { applySseEvent, emptyUiState, latencyBarWidth } from "../src/ui/lib/state.js";
+import {
+  applySseEvent,
+  emptyUiState,
+  formatStarted,
+  latencyBarWidth,
+} from "../src/ui/lib/state.js";
 
 function run(partial: Partial<Run>): Run {
   return {
@@ -240,5 +245,15 @@ describe("buildComparisonMatrix", () => {
     ]);
     const avg = rows.find((r) => r.label === "Avg latency");
     expect(avg?.cells.map((c) => c.tone)).toEqual(["best", "worst", undefined]);
+  });
+});
+
+describe("formatStarted", () => {
+  test("adds the date only when it is not today", () => {
+    const now = new Date(2026, 4, 6, 12);
+    const today = new Date(2026, 4, 6, 9);
+    const before = new Date(2026, 4, 5, 9);
+    expect(formatStarted(today.getTime(), now)).toBe(today.toLocaleTimeString());
+    expect(formatStarted(before.getTime(), now)).toMatch(/5.*, .*9.*00/);
   });
 });

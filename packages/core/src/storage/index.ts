@@ -158,6 +158,41 @@ export interface ListRunsOptions {
   offset?: number;
 }
 
+export interface SearchInvocationsOptions {
+  method?: string;
+  status?: "ok" | "error";
+  server?: string;
+  tool?: string;
+  /** Case-insensitive text matched against the tool, payloads and error message. */
+  search?: string;
+  limit?: number;
+  offset?: number;
+}
+
+/** An invocation plus the run fields needed to show it outside that run. */
+export interface InvocationMatch extends McpInvocation {
+  agent: string;
+  scenarioName: string;
+}
+
+export interface LatencyStats {
+  calls: number;
+  errors: number;
+  avgLatencyMs: number | null;
+  p95LatencyMs: number | null;
+}
+
+/** Aggregates over runs; latency and call counts only consider `tools/call`. */
+export interface TraceStats {
+  runs: Record<RunStatus, number>;
+  calls: LatencyStats;
+  tools: ({ server: string; tool: string } & LatencyStats)[];
+  servers: { server: string; calls: number; errors: number }[];
+  agents: ({ agent: string } & LatencyStats)[];
+  /** Runs per local calendar day (`YYYY-MM-DD`), oldest first; days without runs are omitted. */
+  days: ({ day: string } & Record<RunStatus, number>)[];
+}
+
 // ---------- redaction ----------
 
 export interface RedactorContext {
@@ -270,6 +305,25 @@ const MIGRATIONS: Migration[] = [
 ];
 
 // ---------- row mapping ----------
+
+interface CallRow {
+  server: string;
+  tool: string | null;
+  agent: string;
+  status: string;
+  ms: number;
+}
+
+/** `rows` must be sorted by latency; the percentile matches {@link TraceStore.getRunSummary}. */
+function latencyStats(rows: CallRow[]): LatencyStats {
+  const n = rows.length;
+  return {
+    calls: n,
+    errors: rows.filter((r) => r.status === "error").length,
+    avgLatencyMs: n > 0 ? rows.reduce((sum, r) => sum + r.ms, 0) / n : null,
+    p95LatencyMs: rows[Math.ceil(0.95 * n) - 1]?.ms ?? null,
+  };
+}
 
 function toRun(row: Record<string, unknown>): Run {
   return {
@@ -512,6 +566,100 @@ export class TraceStore {
       "SELECT * FROM mcp_invocations WHERE run_id = ? ORDER BY created_at, id",
     ).all(runId);
     return (rows as Record<string, unknown>[]).map(toInvocation);
+  }
+
+  /** Invocations across runs, newest first, with the unpaginated total. */
+  searchInvocations(options: SearchInvocationsOptions = {}): {
+    invocations: InvocationMatch[];
+    total: number;
+  } {
+    const where: string[] = [];
+    const params: string[] = [];
+    const equals: [string, string | undefined][] = [
+      ["i.method", options.method],
+      ["i.status", options.status],
+      ["i.server_name", options.server],
+      ["i.tool_name", options.tool],
+    ];
+    for (const [column, value] of equals) {
+      if (value === undefined) continue;
+      where.push(`${column} = ?`);
+      params.push(value);
+    }
+    const search = options.search?.trim();
+    if (search) {
+      const fields = ["i.tool_name", "i.args_json", "i.response_json", "i.error_message"];
+      where.push(`(${fields.map((f) => `${f} LIKE ? ESCAPE '\\'`).join(" OR ")})`);
+      const pattern = `%${search.replace(/[\\%_]/g, "\\$&")}%`;
+      params.push(...fields.map(() => pattern));
+    }
+    const from = `FROM mcp_invocations i JOIN runs r ON r.id = i.run_id
+      ${where.length ? `WHERE ${where.join(" AND ")}` : ""}`;
+    const { total } = this.stmt(`SELECT COUNT(*) AS total ${from}`).get(...params) as {
+      total: number;
+    };
+    const rows = this.stmt(
+      `SELECT i.*, r.agent, r.scenario_name ${from}
+        ORDER BY i.created_at DESC, i.id DESC LIMIT ? OFFSET ?`,
+    ).all(...params, options.limit ?? 50, options.offset ?? 0) as Record<string, unknown>[];
+    return {
+      total,
+      invocations: rows.map((row) => ({
+        ...toInvocation(row),
+        agent: row.agent as string,
+        scenarioName: row.scenario_name as string,
+      })),
+    };
+  }
+
+  /** Aggregates every run started at or after `since` (epoch ms); all runs by default. */
+  getStats(options: { since?: number } = {}): TraceStats {
+    const since = options.since ?? 0;
+    const empty = () => ({ running: 0, success: 0, error: 0, no_mcp_called: 0 });
+    const runs = empty();
+    const days = new Map<string, Record<RunStatus, number>>();
+    const counts = this.stmt(
+      `SELECT date(started_at / 1000, 'unixepoch', 'localtime') AS day, status, COUNT(*) AS n
+         FROM runs WHERE started_at >= ? GROUP BY day, status ORDER BY day`,
+    ).all(since) as { day: string; status: RunStatus; n: number }[];
+    for (const { day, status, n } of counts) {
+      const entry = days.get(day) ?? empty();
+      entry[status] += n;
+      days.set(day, entry);
+      runs[status] += n;
+    }
+
+    // Servers come from every method: one that was only listed is still in use.
+    const servers = this.stmt(
+      `SELECT i.server_name AS server, SUM(i.method = 'tools/call') AS calls,
+              SUM(i.method = 'tools/call' AND i.status = 'error') AS errors
+         FROM mcp_invocations i JOIN runs r ON r.id = i.run_id
+        WHERE r.started_at >= ? GROUP BY i.server_name ORDER BY i.server_name`,
+    ).all(since) as TraceStats["servers"];
+
+    const calls = this.stmt(
+      `SELECT i.server_name AS server, i.tool_name AS tool, r.agent, i.status, i.latency_ms AS ms
+         FROM mcp_invocations i JOIN runs r ON r.id = i.run_id
+        WHERE r.started_at >= ? AND i.method = 'tools/call' ORDER BY i.latency_ms`,
+    ).all(since) as CallRow[];
+    const byTool = Map.groupBy(calls, (c) => JSON.stringify([c.server, c.tool]));
+    const byAgent = Map.groupBy(calls, (c) => c.agent);
+    return {
+      runs,
+      calls: latencyStats(calls),
+      tools: [...byTool.values()]
+        .map((rows) => ({
+          server: rows[0]?.server ?? "",
+          tool: rows[0]?.tool ?? "",
+          ...latencyStats(rows),
+        }))
+        .sort((a, b) => b.calls - a.calls || a.tool.localeCompare(b.tool)),
+      servers,
+      agents: [...byAgent]
+        .map(([agent, rows]) => ({ agent, ...latencyStats(rows) }))
+        .sort((a, b) => a.agent.localeCompare(b.agent)),
+      days: [...days].map(([day, entry]) => ({ day, ...entry })),
+    };
   }
 
   addEvent(input: AddEventInput): RunEvent {

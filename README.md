@@ -89,6 +89,7 @@ bun run tracecage dashboard            # http://127.0.0.1:4319
 ```
 
 ![Runs list](docs/assets/dashboard-runs.png)
+![MCP calls](docs/assets/dashboard-calls.png)
 ![Run detail](docs/assets/dashboard-run-detail.png)
 ![Batch comparison](docs/assets/dashboard-compare.png)
 

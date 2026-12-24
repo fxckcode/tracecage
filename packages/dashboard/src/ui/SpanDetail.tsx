@@ -1,5 +1,6 @@
 import type { Run, RunEvent, StoredInvocation, StoredWorkspaceDiff } from "@tracecage/core";
 import { type ReactNode, useEffect, useRef, useState } from "react";
+import { SameCall } from "./SameCall.js";
 import { DiffView, Segmented, SpanIcon, StatusText, Tabs } from "./components.js";
 import { formatMs, formatTimestamp } from "./lib/state.js";
 import { type Span, invocationStart, listedTools, payloadFields } from "./lib/trace.js";
@@ -148,6 +149,7 @@ export function InvocationDetail({
               />
             )}
           </Card>
+          <SameCall inv={inv} run={run} siblings={siblings} />
         </div>
       ) : (
         <div className="detail-body" role="tabpanel" aria-label="Attributes">

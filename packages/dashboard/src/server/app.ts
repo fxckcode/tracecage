@@ -13,6 +13,18 @@ const PLACEHOLDER_HTML = `<!doctype html>
 <body><p>UI not built — run <code>bun run --filter @tracecage/dashboard build</code></p></body>
 </html>`;
 
+/** Reads a bounded integer query parameter; null means it was given and is not valid. */
+function intParam(value: string | undefined, fallback: number, min: number, max: number) {
+  if (value === undefined) return fallback;
+  const n = Number(value);
+  return value !== "" && Number.isInteger(n) && n >= min && n <= max ? n : null;
+}
+
+/** Local midnight `days - 1` days ago, so the range covers whole calendar days. */
+export function rangeStart(days: number, now = new Date()): number {
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate() - (days - 1)).getTime();
+}
+
 export interface CreateAppOptions {
   store: TraceStore;
   hub: EventHub;
@@ -65,6 +77,35 @@ export function createApp({ store, hub, staticDir }: CreateAppOptions): Hono {
     return c.json({
       events: store.listEvents(run.id, after === undefined ? {} : { afterId: Number(after) }),
     });
+  });
+
+  api.get("/invocations", (c) => {
+    const q = c.req.query();
+    if (q.status !== undefined && q.status !== "ok" && q.status !== "error") {
+      return c.json({ error: `invalid status "${q.status}"` }, 400);
+    }
+    const limit = intParam(q.limit, 50, 1, 200);
+    const offset = intParam(q.offset, 0, 0, Number.MAX_SAFE_INTEGER);
+    if (limit === null || offset === null) {
+      return c.json({ error: "limit must be 1-200 and offset 0 or more" }, 400);
+    }
+    return c.json(
+      store.searchInvocations({
+        method: q.method,
+        status: q.status,
+        server: q.server,
+        tool: q.tool,
+        search: q.q,
+        limit,
+        offset,
+      }),
+    );
+  });
+
+  api.get("/stats", (c) => {
+    const days = intParam(c.req.query("days"), 0, 1, 366);
+    if (days === null) return c.json({ error: "days must be 1-366" }, 400);
+    return c.json(store.getStats(days === 0 ? {} : { since: rangeStart(days) }));
   });
 
   api.get("/batches", (c) => {

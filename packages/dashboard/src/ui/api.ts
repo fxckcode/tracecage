@@ -3,10 +3,12 @@ import type {
   BatchResponse,
   BatchesResponse,
   DiffResponse,
+  InvocationSearchResponse,
   InvocationsResponse,
   RunDetailResponse,
   RunEventsResponse,
   RunsResponse,
+  StatsResponse,
 } from "../shared/api-types.js";
 
 async function get<T>(path: string): Promise<T> {
@@ -23,6 +25,16 @@ export interface RunFilters {
   status?: StoredRunStatus | "";
 }
 
+export interface CallFilters {
+  method?: string;
+  status?: "ok" | "error" | "";
+  server?: string;
+  tool?: string;
+  q?: string;
+  limit?: number;
+  offset?: number;
+}
+
 export const api = {
   listRuns: (filters: RunFilters = {}) => {
     const params = new URLSearchParams();
@@ -35,6 +47,12 @@ export const api = {
   listInvocations: (id: string) => get<InvocationsResponse>(`/api/runs/${id}/invocations`),
   listEvents: (id: string) => get<RunEventsResponse>(`/api/runs/${id}/events`),
   getDiff: (id: string) => get<DiffResponse>(`/api/runs/${id}/diff`),
+  searchInvocations: (filters: CallFilters) => {
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(filters)) if (value) params.set(key, String(value));
+    return get<InvocationSearchResponse>(`/api/invocations?${params}`);
+  },
+  getStats: (days?: number) => get<StatsResponse>(`/api/stats${days ? `?days=${days}` : ""}`),
   listBatches: () => get<BatchesResponse>("/api/batches"),
   getBatch: (id: string) => get<BatchResponse>(`/api/batches/${encodeURIComponent(id)}`),
 };

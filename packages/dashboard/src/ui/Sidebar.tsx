@@ -1,8 +1,8 @@
 import type { Run } from "@tracecage/core";
 import { useEffect, useMemo, useState } from "react";
 import { api } from "./api.js";
-import { AgentTile, Icon, StatusText } from "./components.js";
-import type { ConnectionState, Route } from "./hooks.js";
+import { AgentTile, Icon, SpanIcon, StatusText } from "./components.js";
+import { type ConnectionState, type Route, callsHref, useLiveQuery } from "./hooks.js";
 import { latestRunByAgent } from "./lib/runs.js";
 import type { UiState } from "./lib/state.js";
 
@@ -46,6 +46,8 @@ export function Sidebar({
     };
   }, []);
 
+  const { data: stats } = useLiveQuery("sidebar", () => api.getStats(), live.runs);
+  const activeServer = route.name === "calls" ? route.server : undefined;
   const agents = useMemo(() => latestRunByAgent([...runs, ...live.runs]), [runs, live.runs]);
   const activeAgent = route.name === "runs" ? route.agent : undefined;
   const onRuns = (route.name === "runs" && !activeAgent) || route.name === "run";
@@ -59,6 +61,18 @@ export function Sidebar({
         <a href="#/" className="side-link" aria-current={onRuns ? "page" : undefined}>
           <Icon name="runs" />
           Runs
+          {stats && (
+            <span className="count">{Object.values(stats.runs).reduce((a, b) => a + b, 0)}</span>
+          )}
+        </a>
+        <a
+          href={callsHref()}
+          className="side-link"
+          aria-current={route.name === "calls" && !activeServer ? "page" : undefined}
+        >
+          <Icon name="calls" />
+          MCP calls
+          {stats && <span className="count">{stats.calls.calls}</span>}
         </a>
         <a href="#/batches" className="side-link" aria-current={onBatches ? "page" : undefined}>
           <Icon name="compare" />
@@ -79,6 +93,24 @@ export function Sidebar({
               <AgentTile agent={run.agent} />
               <span className="ellipsis">{run.agent}</span>
               <StatusText run={run} short />
+            </a>
+          ))}
+        </nav>
+      )}
+      {stats && stats.servers.length > 0 && (
+        <nav aria-label="MCP servers" className="side-servers">
+          <p className="side-title">MCP servers</p>
+          {stats.servers.map(({ server, calls, errors }) => (
+            <a
+              key={server}
+              href={callsHref(activeServer === server ? {} : { server })}
+              className="side-link"
+              aria-current={activeServer === server ? "page" : undefined}
+              title={`${calls} tool calls, ${errors} failed`}
+            >
+              <SpanIcon kind="server" failed={false} />
+              <span className="ellipsis">{server}</span>
+              <span className="count">{calls}</span>
             </a>
           ))}
         </nav>
