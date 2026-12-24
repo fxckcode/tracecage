@@ -1,5 +1,5 @@
 import type { StoredRunStatus, TraceStats } from "@tracecage/core";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useMemo, useState } from "react";
 import { api } from "./api.js";
 import { AgentTile, Segmented } from "./components.js";
 import { useLiveQuery } from "./hooks.js";
@@ -77,8 +77,9 @@ function Activity({ stats, days }: { stats: TraceStats; days: number }) {
 export function Metrics({ live }: { live: UiState }) {
   const [range, setRange] = useState<"7" | "30">("7");
   const days = Number(range);
-  // Invocations are stored just before their run finishes, so run updates are enough.
-  const { data: stats, error } = useLiveQuery(range, () => api.getStats(days), live.runs);
+  // Calls arrive while their run is still going, so either kind of update reloads.
+  const changed = useMemo(() => [live.runs, live.invocations], [live.runs, live.invocations]);
+  const { data: stats, error } = useLiveQuery(range, () => api.getStats(days), changed);
   if (!stats) return error ? <p className="error-text">Metrics could not be loaded.</p> : null;
 
   const total = ACTIVITY_ORDER.reduce((sum, status) => sum + stats.runs[status], 0);

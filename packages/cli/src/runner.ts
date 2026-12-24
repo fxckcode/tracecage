@@ -59,6 +59,8 @@ export interface RunOptions {
   configDir: string;
   /** Groups this run with sibling agent runs launched together. */
   batchId?: string;
+  /** How often new MCP events are read from the running container. Defaults to 1 second. */
+  livePollMs?: number;
   /** Called once the run is recorded, so a caller can reuse it if the run later throws. */
   onRun?: (run: RunRecord) => void;
   sink?: TraceSink;
@@ -86,23 +88,41 @@ export function defaultTraceSink(): TraceSink {
 }
 
 /**
- * Reads the gateway's event log. A process killed mid-write leaves a partial line, which
- * must not discard the events recorded before it.
+ * Follows the gateway's event log, which only grows, and hands each event to `save` once.
+ * While the agent runs, an unterminated last line is left for the next read. The `final`
+ * read takes it too: a process killed mid-write leaves a partial line, which is skipped
+ * without discarding the events recorded before it.
  */
-function readInvocations(path: string, warn: (message: string) => void): McpInvocation[] {
-  if (!existsSync(path)) return [];
+function eventLog(
+  path: string,
+  save: (invocation: McpInvocation) => void,
+  warn: (message: string) => void,
+) {
   const invocations: McpInvocation[] = [];
-  let unreadable = 0;
-  for (const line of readFileSync(path, "utf8").split("\n")) {
-    if (!line) continue;
-    try {
-      invocations.push(JSON.parse(line));
-    } catch {
-      unreadable++;
-    }
-  }
-  if (unreadable) warn(`skipped ${unreadable} unreadable MCP event line(s)`);
-  return invocations;
+  let read = 0;
+  return {
+    invocations,
+    read({ final = false } = {}) {
+      if (!existsSync(path)) return;
+      const lines = readFileSync(path, "utf8").split("\n");
+      if (!final || lines.at(-1) === "") lines.pop();
+      let unreadable = 0;
+      for (; read < lines.length; read++) {
+        const line = lines[read];
+        if (!line) continue;
+        let invocation: McpInvocation;
+        try {
+          invocation = JSON.parse(line);
+        } catch {
+          unreadable++;
+          continue;
+        }
+        save(invocation);
+        invocations.push(invocation);
+      }
+      if (unreadable) warn(`skipped ${unreadable} unreadable MCP event line(s)`);
+    },
+  };
 }
 
 /**
@@ -176,14 +196,13 @@ export async function runAgent(
     sink.saveEvent?.(run.id, { type, message }),
   );
 
-  // Events are copied out before the workspace diff, so they survive a later sandbox failure.
-  let traced: McpInvocation[] | undefined;
-  const persistInvocations = () => {
-    if (traced) return traced;
-    traced = readInvocations(join(outputDir, EVENTS_FILE), warn);
-    for (const invocation of traced) sink.saveInvocation(run.id, invocation);
-    return traced;
-  };
+  // Events are read while the agent runs and once more before the workspace diff, so a later
+  // sandbox failure does not lose them.
+  const events = eventLog(
+    join(outputDir, EVENTS_FILE),
+    (invocation) => sink.saveInvocation(run.id, invocation),
+    warn,
+  );
 
   try {
     const result = await runSandbox(
@@ -202,6 +221,8 @@ export async function runAgent(
         cleanPaths: adapter.cleanPaths,
         timeoutSeconds: config.timeout_seconds,
         outputDir,
+        onPoll: () => events.read(),
+        pollIntervalMs: options.livePollMs,
         onOutput: (stream, chunk) => {
           options.onOutput?.(stream, chunk);
           output.write(stream, chunk);
@@ -211,7 +232,8 @@ export async function runAgent(
       docker,
     );
 
-    const invocations = persistInvocations();
+    events.read({ final: true });
+    const invocations = events.invocations;
     sink.saveDiff(run.id, result.diff);
 
     const called = invocations.some((i) => i.method === "tools/call");
@@ -237,7 +259,7 @@ export async function runAgent(
   } catch (error) {
     run.status = "error";
     run.errorMessage = String(redact(error instanceof Error ? error.message : error, redaction));
-    persistInvocations();
+    events.read({ final: true });
     throw error;
   } finally {
     output.flush();

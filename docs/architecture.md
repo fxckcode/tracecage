@@ -56,6 +56,11 @@ failures: `transport` (connection/spawn failures), `json_rpc` (protocol errors, 
 tools, invalid params), `tool` (the tool returned `isError`). Payloads pass through the
 redaction rules engine before being written.
 
+While the agent runs, the host copies `/tracecage/out` out of the container every second and
+stores each complete new line once, so the dashboard shows a call shortly after its response.
+A last copy after the container stops covers anything written since, including after a
+timeout or a kill. No bind mount or Docker socket is involved.
+
 ## Storage
 
 `packages/core/src/storage` owns the schema (migration 1): `runs` (status, error class,
@@ -110,6 +115,9 @@ sequenceDiagram
     M-->>G: response
     G-->>A: response
     G->>G: append mcp-events.jsonl (redacted)
+    U->>D: docker cp the log every second
+    U->>S: new invocations
+    S-->>W: SSE invocation.created
     A-->>D: exit code
     D->>D: differ container -> unified diff
     U->>S: run, invocations, events, diff (SqliteTraceSink)
