@@ -78,6 +78,32 @@ bun run tracecage run --config fixtures/tracecage.yaml --agents claude
 bun run tracecage run --config fixtures/tracecage.yaml --agents claude,codex --concurrency 2
 ```
 
+Inspect the recorded workspace diff without starting Docker again. Copy the run id from the
+run output or dashboard, then:
+
+```bash
+bun run tracecage diff <run-id>
+```
+
+Example after the fixture run:
+
+```text
+run 8f4f… (claude, fixture-smoke)
++1 added ~0 modified -0 deleted
+
+result.txt
+diff --git a/result.txt b/result.txt
+new file mode 100644
+--- /dev/null
++++ b/result.txt
+@@ -0,0 +1 @@
++hello from tracecage
+```
+
+An empty diff exits successfully with `No files changed.`; an unknown run or a run whose
+diff was never captured exits nonzero with an actionable error. Binary patch payloads are
+omitted while their file paths remain listed.
+
 > Running a real agent requires its credentials — `tracecage auth <id>` first. Without a
 > login the run still exercises the full sandbox + gateway + storage pipeline and is
 > recorded as an `error` run (you'll see the agent's own "not logged in" output).

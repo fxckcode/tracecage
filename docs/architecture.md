@@ -88,6 +88,10 @@ skills/plugins mounts (`resolveBundleMounts`). A failing member is recorded as
 (`GET /api/batches`), and the UI renders a comparison matrix plus a side-by-side
 invocation/diff inspector.
 
+An unavailable workspace diff is `null`, distinct from a stored diff with zero changed
+files. `tracecage diff <run-id>` reads the same stored patch directly from TraceCage
+home without Docker and elides binary patch payloads.
+
 ## A run, end to end
 
 ```mermaid

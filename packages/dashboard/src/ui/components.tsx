@@ -2,7 +2,7 @@ import type { Run, StoredInvocation, StoredWorkspaceDiff } from "@tracecage/core
 import type { KeyboardEvent } from "react";
 import { runHref } from "./hooks.js";
 import { statusBadge } from "./lib/badges.js";
-import { splitUnifiedDiff } from "./lib/diff.js";
+import { sanitizeBinaryPatchSection, splitUnifiedDiff } from "./lib/diff.js";
 import { formatMs, latencyBarWidth } from "./lib/state.js";
 import type { SpanKind } from "./lib/trace.js";
 
@@ -192,13 +192,15 @@ export function DiffView({ diff }: { diff: StoredWorkspaceDiff | null }) {
         <details key={s.path} className="card" open>
           <summary className="mono">{s.path}</summary>
           <pre className="patch-body">
-            {s.body.split("\n").map((line, i) => (
-              // biome-ignore lint/suspicious/noArrayIndexKey: diff lines are static per render
-              <span key={i} className={lineClass(line)}>
-                {line}
-                {"\n"}
-              </span>
-            ))}
+            {sanitizeBinaryPatchSection(s.body)
+              .split("\n")
+              .map((line, i) => (
+                // biome-ignore lint/suspicious/noArrayIndexKey: diff lines are static per render
+                <span key={i} className={lineClass(line)}>
+                  {line}
+                  {"\n"}
+                </span>
+              ))}
           </pre>
         </details>
       ))}
