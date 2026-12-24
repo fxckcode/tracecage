@@ -21,7 +21,7 @@ async function drain(
 ): Promise<string> {
   const decoder = new TextDecoder();
   let text = "";
-  for await (const bytes of source) {
+  for await (const bytes of source as unknown as AsyncIterable<Uint8Array>) {
     const chunk = decoder.decode(bytes, { stream: true });
     text += chunk;
     onOutput?.(stream, chunk);
