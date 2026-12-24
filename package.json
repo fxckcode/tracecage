@@ -1,9 +1,7 @@
 {
   "name": "tracecage",
   "private": true,
-  "workspaces": [
-    "packages/*"
-  ],
+  "workspaces": ["packages/*"],
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p packages/dashboard/tsconfig.ui.json",
     "lint": "biome check .",

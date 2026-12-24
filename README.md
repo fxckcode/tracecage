@@ -1,5 +1,119 @@
 # TraceCage
 
-Local Docker QA lab for testing MCP servers, skills and plugins across CLI coding agents without touching the host machine.
+![TraceCage](docs/assets/banner.svg)
 
-Status: early development. See the [open issues](https://github.com/fxckcode/tracecage/issues) for the roadmap.
+**Local Docker QA lab for MCPs, skills, and plugins across CLI agents.**
+
+[![CI](https://github.com/fxckcode/tracecage/actions/workflows/ci.yml/badge.svg)](https://github.com/fxckcode/tracecage/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-3fb950.svg)](LICENSE)
+![tested with TraceCage](docs/assets/badge.svg)
+
+## Why
+
+Agent CLIs call MCP tools, load skills and plugins, write files, and need credentials —
+and most people point them at their real machine to find out what they do. TraceCage runs
+each agent inside a locked-down Docker sandbox: the workspace is a disposable copy, auth
+lives in an isolated named volume, egress can be allowlisted, and every MCP call is
+proxied through a gateway that records it. Afterwards you get a live dashboard with each
+call, its latency, its (redacted) payload, and the workspace diff — and you can run the
+same scenario against several agents at once and compare them side by side.
+
+## How it works
+
+```mermaid
+flowchart LR
+    CLI["tracecage CLI"] --> SB["Docker sandbox"]
+    subgraph SB[" "]
+        A["agent container<br/>ephemeral workspace copy<br/>isolated auth volume"]
+        A --> GW["MCP gateway<br/>stdio wrapper / HTTP proxy"]
+    end
+    GW --> MCP["MCP servers"]
+    GW --> DB[("SQLite trace store")]
+    CLI --> DB
+    DB --> API["Hono API + SSE"]
+    API --> UI["React dashboard"]
+```
+
+Sandbox guarantees: no `docker.sock`, no host bind mounts (workspace is `docker cp`'d in
+and diffed afterwards), `--cap-drop ALL`, runs as an unprivileged user, credentials never
+leave the named volume. See [docs/architecture.md](docs/architecture.md) for the full
+breakdown.
+
+## Supported agents
+
+| Agent | Auth (`tracecage auth <id>`) | MCP config file | Skills mount | Plugins mount | Status |
+| --- | --- | --- | --- | --- | --- |
+| Claude Code | `claude auth login` (OAuth, `~/.claude` volume) | JSON `mcpServers` (`--strict-mcp-config`) | `~/.claude/skills` | `/tracecage/agent/plugins` | ✅ tested |
+| Codex | `codex login --device-auth` (`~/.codex` volume) | TOML `[mcp_servers.*]` | `~/.agents/skills` | `~/.agents/plugins` | ✅ tested |
+| OpenCode | `opencode auth login` (`~/.local/share/opencode` volume) | JSON `mcp` (`local`/`remote`) | `~/.config/opencode/skills` | `~/.config/opencode/plugins` | ✅ tested |
+| agy (Antigravity) | `agy login --no-browser` (`~/.gemini` volume) | JSON `mcpServers` | `~/.gemini/config/skills` | `/tracecage/agent/plugins` | ⚠️ config-verified |
+
+"Tested" = scripted-model end-to-end tests that drive the real CLI through the gateway
+over both stdio and Streamable HTTP (`TRACECAGE_DOCKER_TESTS=1`). agy can't be scripted
+(it only talks to Google's backend); its generated config is verified in-container with
+`agy mcp list`.
+
+## Quickstart (2 minutes)
+
+Prerequisites: [Bun](https://bun.sh) 1.3+ and a running Docker daemon.
+
+```bash
+git clone https://github.com/fxckcode/tracecage.git && cd tracecage
+bun install
+bun run build          # builds the dashboard bundle
+
+bun run tracecage doctor            # sanity-check Bun + Docker
+bun run tracecage init              # scaffold tracecage.yaml
+bun run tracecage auth claude       # log in once (writes to the auth volume)
+```
+
+Then run a scenario. `fixtures/tracecage.yaml` exercises the bundled reference MCP
+servers (`echo`, `fail_tool`, `slow_tool` over stdio + Streamable HTTP) — start the HTTP
+fixture, then run one agent or a batch:
+
+```bash
+bun fixtures/mcp/http-server.ts --port 8787 &
+bun run tracecage run --config fixtures/tracecage.yaml --agents claude
+# or compare several agents side by side:
+bun run tracecage run --config fixtures/tracecage.yaml --agents claude,codex --concurrency 2
+```
+
+> Running a real agent requires its credentials — `tracecage auth <id>` first. Without a
+> login the run still exercises the full sandbox + gateway + storage pipeline and is
+> recorded as an `error` run (you'll see the agent's own "not logged in" output).
+
+Open the dashboard:
+
+```bash
+bun run tracecage dashboard            # http://127.0.0.1:4319
+```
+
+![Runs list](docs/assets/dashboard-runs.png)
+![Run detail](docs/assets/dashboard-run-detail.png)
+![Batch comparison](docs/assets/dashboard-compare.png)
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `tracecage init [--force] [--path dir]` | Scaffold a sample `tracecage.yaml` |
+| `tracecage auth <id>` | Agent login inside its isolated Docker volume |
+| `tracecage run [--config f] [--agents a,b] [--concurrency n] [--unredacted]` | Run a scenario; `--agents` runs a comparison batch |
+| `tracecage dashboard [--port] [--host]` | Local observability UI (runs, invocations, diffs, logs, batches) |
+| `tracecage diff <run-id>` | Inspect a run's workspace changes |
+| `tracecage doctor` | Verify Bun + Docker prerequisites |
+
+The `tracecage` script is a Bun workspace script — `bun run tracecage ...` from the repo
+root (or `bun link` `packages/cli` if you want a global `tracecage`).
+
+## Docs
+
+- [docs/architecture.md](docs/architecture.md) — components, sandbox guarantees, storage, SSE
+- [docs/adapters.md](docs/adapters.md) — add a new agent adapter (contract-tested)
+- [docs/branding.md](docs/branding.md) — logo, palette, badge usage
+- [fixtures/README.md](fixtures/README.md) — reference MCP servers for QA and testing
+- [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md)
+
+## License
+
+[MIT](LICENSE)
