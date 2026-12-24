@@ -4,20 +4,25 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   type AgentAdapter,
+  CompositeTraceSink,
   type Docker,
   type DockerOptions,
   FileTraceSink,
   type McpInvocation,
   PROXY_ENV,
   type RunRecord,
+  SqliteTraceSink,
   type TraceCageConfig,
+  type TraceSink,
   WORKSPACE_DIR,
   type WorkspaceDiff,
   dockerCli,
   exportOtlp,
+  openTraceStore,
   redact,
   runAuth,
   runSandbox,
+  traceHome,
 } from "@tracecage/core";
 import { EVENTS_FILE, GATEWAY_BUNDLE, buildGatewayBundle, planGateway } from "@tracecage/gateway";
 
@@ -50,7 +55,7 @@ export async function authAgent(adapter: AgentAdapter, docker: Docker = dockerCl
 export interface RunOptions {
   /** Directory relative skill and plugin paths are resolved against. */
   configDir: string;
-  sink?: FileTraceSink;
+  sink?: TraceSink;
   docker?: Docker;
   signal?: AbortSignal;
   onOutput?: DockerOptions["onOutput"];
@@ -75,7 +80,9 @@ export async function runAgent(
   options: RunOptions,
 ): Promise<RunOutcome> {
   const docker = options.docker ?? dockerCli;
-  const sink = options.sink ?? new FileTraceSink();
+  const sink =
+    options.sink ??
+    new CompositeTraceSink([new FileTraceSink(), new SqliteTraceSink(openTraceStore())]);
   const redaction = { ...config.redaction, disabled: options.unredacted };
   const warn = options.onWarning ?? ((message: string) => console.warn(`warning: ${message}`));
   const { mode, allow } = config.network;
@@ -135,7 +142,10 @@ export async function runAgent(
         cleanPaths: adapter.cleanPaths,
         timeoutSeconds: config.timeout_seconds,
         outputDir,
-        onOutput: options.onOutput,
+        onOutput: (stream, chunk) => {
+          options.onOutput?.(stream, chunk);
+          sink.saveEvent?.(run.id, { type: stream, message: chunk });
+        },
         signal: options.signal,
       },
       docker,
@@ -165,7 +175,12 @@ export async function runAgent(
       // Telemetry is optional: a failing collector must not fail the run.
       await exportOtlp(config.otel, run, invocations).catch((error: Error) => warn(error.message));
     }
-    return { run, invocations, diff: result.diff, runDir: sink.runDir(run.id) };
+    return {
+      run,
+      invocations,
+      diff: result.diff,
+      runDir: sink.runDir?.(run.id) ?? join(traceHome(), "runs", run.id),
+    };
   } catch (error) {
     run.status = "error";
     throw error;

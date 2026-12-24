@@ -37,6 +37,7 @@ export {
   openTraceStore,
   resolveTraceCageHome,
 } from "./storage/index.js";
+export { CompositeTraceSink, SqliteTraceSink } from "./storage/sink.js";
 export * from "./sandbox/index.js";
 export {
   type ErrorClass,

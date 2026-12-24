@@ -95,12 +95,16 @@ export interface Changes {
 }
 
 export interface CreateRunInput {
+  /** Explicit run id (e.g. assigned by the runner); defaults to a random UUID. */
+  id?: string;
   agent: string;
   scenarioName: string;
   prompt: string;
   workspaceSrc: string;
   batchId?: string;
   agentVersion?: string;
+  /** Epoch ms; defaults to Date.now(). */
+  startedAt?: number;
 }
 
 export interface FinishRunInput {
@@ -109,6 +113,8 @@ export interface FinishRunInput {
   errorClass?: RunErrorClass;
   errorMessage?: string;
   agentVersion?: string;
+  /** Epoch ms; defaults to Date.now(). */
+  finishedAt?: number;
 }
 
 export interface RecordInvocationInput {
@@ -123,6 +129,8 @@ export interface RecordInvocationInput {
   status: "ok" | "error";
   errorClass?: InvocationErrorClass;
   errorMessage?: string;
+  /** Epoch ms; defaults to Date.now(). */
+  createdAt?: number;
 }
 
 export interface AddEventInput {
@@ -366,7 +374,7 @@ export class TraceStore {
 
   createRun(input: CreateRunInput): Run {
     const now = Date.now();
-    const id = crypto.randomUUID();
+    const id = input.id ?? crypto.randomUUID();
     this.stmt(
       `INSERT INTO runs (id, batch_id, agent, agent_version, scenario_name, prompt, status,
            started_at, updated_at, workspace_src)
@@ -378,7 +386,7 @@ export class TraceStore {
       input.agentVersion ?? null,
       input.scenarioName,
       input.prompt,
-      now,
+      input.startedAt ?? now,
       now,
       input.workspaceSrc,
     );
@@ -405,7 +413,7 @@ export class TraceStore {
       input.errorClass ?? null,
       input.errorMessage ?? null,
       input.agentVersion ?? existing.agentVersion,
-      Date.now(),
+      input.finishedAt ?? Date.now(),
       Date.now(),
       id,
     );
@@ -474,7 +482,7 @@ export class TraceStore {
       input.status,
       input.errorClass ?? null,
       input.errorMessage ?? null,
-      Date.now(),
+      input.createdAt ?? Date.now(),
     ).lastInsertRowid;
     // Bump the run's change cursor so getChangesSince emits run.updated with a fresh summary.
     this.touchRun(input.runId);
