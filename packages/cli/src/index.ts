@@ -1,6 +1,7 @@
 import { existsSync, statSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { AGENT_IDS, ConfigError, adapterFor, loadConfig } from "@tracecage/core";
+import { startDashboardServer } from "@tracecage/dashboard";
 import { Command } from "commander";
 import { authAgent, runAgent } from "./runner.js";
 import { SAMPLE_CONFIG } from "./sample-config.js";
@@ -102,11 +103,17 @@ export function createProgram(): Command {
     .command("dashboard")
     .description("Launch the local observability UI")
     .option("--port <port>", "port to listen on", "4319")
-    .action((options: { port: string }) => {
-      console.error(
-        `tracecage dashboard --port ${options.port}: not implemented yet (see issue #7)`,
-      );
-      process.exitCode = NOT_IMPLEMENTED;
+    .option("--host <host>", "host to bind", "127.0.0.1")
+    .action((options: { port: string; host: string }) => {
+      const server = startDashboardServer({
+        port: Number(options.port),
+        host: options.host,
+      });
+      console.log(`TraceCage dashboard listening at ${server.url}`);
+      process.on("SIGINT", () => {
+        server.stop();
+        process.exit(0);
+      });
     });
 
   program
