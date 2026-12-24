@@ -1,5 +1,18 @@
-/**
- * @tracecage/dashboard — local observability UI for TraceCage runs.
- * Implemented in a follow-up issue.
- */
-export const DASHBOARD_PLACEHOLDER = true;
+export { createApp, type CreateAppOptions } from "./server/app.js";
+export { EventHub, type HubEvent } from "./server/event-hub.js";
+export {
+  type DashboardServer,
+  type StartDashboardOptions,
+  startDashboardServer,
+} from "./server/index.js";
+export type {
+  DiffResponse,
+  ErrorResponse,
+  InvocationsResponse,
+  RunDetailResponse,
+  RunEventsResponse,
+  RunsResponse,
+  RunWithSummary,
+  SseEventMap,
+  SseEventName,
+} from "./shared/api-types.js";
