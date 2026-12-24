@@ -36,6 +36,10 @@ export async function startEgress(
     await docker(["rm", "-f", proxy]);
     await docker(["network", "rm", network]);
   };
+  // The proxy is what connects to allowed hosts, and only Docker Desktop resolves this by itself.
+  const hostAlias = options.allow.some((entry) => entry.split(":")[0] === "host.docker.internal")
+    ? ["--add-host", "host.docker.internal:host-gateway"]
+    : [];
   try {
     await dockerOk(docker, ["network", "create", "--internal", network]);
     await dockerOk(docker, [
@@ -46,6 +50,7 @@ export async function startEgress(
       "ALL",
       "--security-opt",
       "no-new-privileges",
+      ...hostAlias,
       options.image,
       "node",
       SCRIPT,
