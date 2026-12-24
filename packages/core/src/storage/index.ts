@@ -332,12 +332,27 @@ const MIGRATIONS: Migration[] = [
 
 // ---------- queries ----------
 
+/**
+ * SQLite's LIKE ignores case for ASCII only. Other searches are matched here instead, at the
+ * cost of reading every run's three searchable columns.
+ */
+function searchRunIds(db: Database, text: string): string[] {
+  const needle = text.toLowerCase();
+  const rows = db.query("SELECT id, scenario_name, agent FROM runs").all();
+  return (rows as Record<string, string>[])
+    .filter((row) => Object.values(row).some((value) => value.toLowerCase().includes(needle)))
+    .map((row) => row.id as string);
+}
+
 /** A LIKE pattern matching `text` literally; pair it with `ESCAPE '\\'`. */
 function containsPattern(text: string): string {
   return `%${text.replace(/[\\%_]/g, "\\$&")}%`;
 }
 
-function runFilter(options: ListRunsOptions): { where: string; params: (string | number)[] } {
+function runFilter(
+  db: Database,
+  options: ListRunsOptions,
+): { where: string; params: (string | number)[] } {
   const where: string[] = [];
   const params: (string | number)[] = [];
   if (options.agent !== undefined) {
@@ -362,7 +377,11 @@ function runFilter(options: ListRunsOptions): { where: string; params: (string |
     params.push(options.until);
   }
   const search = options.search?.trim();
-  if (search) {
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: the whole ASCII range
+  if (search && !/^[\x00-\x7f]*$/.test(search)) {
+    where.push("id IN (SELECT value FROM json_each(?))");
+    params.push(JSON.stringify(searchRunIds(db, search)));
+  } else if (search) {
     const fields = ["id", "scenario_name", "agent"];
     where.push(`(${fields.map((f) => `${f} LIKE ? ESCAPE '\\'`).join(" OR ")})`);
     params.push(...fields.map(() => containsPattern(search)));
@@ -555,7 +574,7 @@ export class TraceStore {
   }
 
   listRuns(options: ListRunsOptions = {}): Run[] {
-    const { where, params } = runFilter(options);
+    const { where, params } = runFilter(this.db, options);
     const sql = `SELECT * FROM runs${where} ORDER BY started_at DESC, id DESC LIMIT ? OFFSET ?`;
     const rows = this.stmt(sql).all(...params, options.limit ?? 100, options.offset ?? 0);
     return (rows as Record<string, unknown>[]).map(toRun);
@@ -563,7 +582,7 @@ export class TraceStore {
 
   /** How many runs match, ignoring `limit` and `offset`. */
   countRuns(options: ListRunsOptions = {}): number {
-    const { where, params } = runFilter(options);
+    const { where, params } = runFilter(this.db, options);
     const row = this.stmt(`SELECT COUNT(*) AS total FROM runs${where}`).get(...params);
     return (row as { total: number }).total;
   }

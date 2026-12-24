@@ -30,6 +30,13 @@ const CALL = {
 } as const;
 
 describe("run history", () => {
+  test("search ignores case beyond ASCII", () => {
+    const store = open();
+    store.createRun({ ...RUN, id: "x", scenarioName: "Ándice" });
+    expect(store.listRuns({ search: "ándice" }).map((r) => r.id)).toEqual(["x"]);
+    expect(store.countRuns({ search: "ándice" })).toBe(1);
+  });
+
   test("listRuns searches ID, scenario and agent, treating wildcards as text", () => {
     const store = open();
     store.createRun({ ...RUN, id: "claude-abc", scenarioName: "echo_smoke" });
