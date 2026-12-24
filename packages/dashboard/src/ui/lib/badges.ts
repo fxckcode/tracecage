@@ -1,4 +1,4 @@
-import type { Run, RunStatus } from "@tracecage/core";
+import type { Run, StoredRunStatus } from "@tracecage/core";
 
 export type BadgeTone = "success" | "error" | "warn" | "running";
 
@@ -13,7 +13,7 @@ export function statusBadge(run: Pick<Run, "status" | "errorClass">): {
   label: string;
   tone: BadgeTone;
 } {
-  switch (run.status as RunStatus) {
+  switch (run.status as StoredRunStatus) {
     case "success":
       return { label: "Success", tone: "success" };
     case "error": {

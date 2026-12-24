@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { McpInvocation, Run } from "@tracecage/core";
+import type { Run, StoredInvocation } from "@tracecage/core";
 import { statusBadge } from "../src/ui/lib/badges.js";
 import { splitUnifiedDiff } from "../src/ui/lib/diff.js";
 import { applySseEvent, emptyUiState, latencyBarWidth } from "../src/ui/lib/state.js";
@@ -48,7 +48,7 @@ describe("statusBadge", () => {
   });
 });
 
-function invocation(id: number, runId = "r1"): McpInvocation {
+function invocation(id: number, runId = "r1"): StoredInvocation {
   return {
     id,
     runId,

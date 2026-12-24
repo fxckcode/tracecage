@@ -1,10 +1,10 @@
 import type {
   ChangeCursor,
-  McpInvocation,
   Run,
   RunEvent,
   RunSummary,
-  WorkspaceDiff,
+  StoredInvocation,
+  StoredWorkspaceDiff,
 } from "@tracecage/core";
 
 export interface RunWithSummary {
@@ -22,7 +22,7 @@ export interface RunDetailResponse {
 }
 
 export interface InvocationsResponse {
-  invocations: McpInvocation[];
+  invocations: StoredInvocation[];
 }
 
 export interface RunEventsResponse {
@@ -30,7 +30,7 @@ export interface RunEventsResponse {
 }
 
 export interface DiffResponse {
-  diff: WorkspaceDiff | null;
+  diff: StoredWorkspaceDiff | null;
 }
 
 export interface ErrorResponse {
@@ -41,7 +41,7 @@ export interface ErrorResponse {
 export interface SseEventMap {
   ready: { cursor: ChangeCursor };
   "run.updated": RunWithSummary;
-  "invocation.created": McpInvocation;
+  "invocation.created": StoredInvocation;
   "run_event.created": RunEvent;
 }
 

@@ -1,4 +1,4 @@
-import type { Run, RunStatus } from "@tracecage/core";
+import type { Run, StoredRunStatus } from "@tracecage/core";
 import { useEffect, useMemo, useState } from "react";
 import { api } from "./api.js";
 import { statusBadge } from "./lib/badges.js";
@@ -11,7 +11,7 @@ export function Badge({ run }: { run: Pick<Run, "status" | "errorClass"> }) {
 }
 
 const AGENTS = ["claude", "codex", "opencode", "agy"];
-const STATUSES: { value: RunStatus | ""; label: string }[] = [
+const STATUSES: { value: StoredRunStatus | ""; label: string }[] = [
   { value: "", label: "All statuses" },
   { value: "running", label: "Running" },
   { value: "success", label: "Success" },
@@ -21,7 +21,7 @@ const STATUSES: { value: RunStatus | ""; label: string }[] = [
 
 export function RunsList({ live }: { live: UiState }) {
   const [agent, setAgent] = useState("");
-  const [status, setStatus] = useState<RunStatus | "">("");
+  const [status, setStatus] = useState<StoredRunStatus | "">("");
   const [serverRuns, setServerRuns] = useState<
     { run: Run; summary: import("@tracecage/core").RunSummary }[] | null
   >(null);
@@ -78,7 +78,7 @@ export function RunsList({ live }: { live: UiState }) {
         <select
           aria-label="Filter by status"
           value={status}
-          onChange={(e) => setStatus(e.target.value as RunStatus | "")}
+          onChange={(e) => setStatus(e.target.value as StoredRunStatus | "")}
         >
           {STATUSES.map((s) => (
             <option key={s.value} value={s.value}>

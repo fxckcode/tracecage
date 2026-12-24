@@ -21,7 +21,6 @@ export {
   type FinishRunInput,
   type InvocationErrorClass,
   type ListRunsOptions,
-  type McpInvocation,
   type McpTransport,
   type OpenTraceStoreOptions,
   type RecordInvocationInput,
@@ -30,10 +29,31 @@ export {
   type Run,
   type RunErrorClass,
   type RunEvent,
-  type RunStatus,
   type RunSummary,
+  type McpInvocation as StoredInvocation,
+  type RunStatus as StoredRunStatus,
+  type WorkspaceDiff as StoredWorkspaceDiff,
   TraceStore,
-  type WorkspaceDiff,
   openTraceStore,
   resolveTraceCageHome,
 } from "./storage/index.js";
+export * from "./sandbox/index.js";
+export {
+  type ErrorClass,
+  type McpInvocation,
+  type RunRecord,
+  type RunStatus,
+  type TraceSink,
+  FileTraceSink,
+  traceHome,
+} from "./trace.js";
+export { type RedactionOptions, REDACTED, redact } from "./redact.js";
+export {
+  ADAPTERS,
+  adapterFor,
+  agyAdapter,
+  claudeAdapter,
+  codexAdapter,
+  opencodeAdapter,
+} from "./adapters/index.js";
+export { exportOtlp, toOtlp } from "./otel.js";

@@ -1,11 +1,11 @@
-import type { McpInvocation, Run, RunEvent, RunSummary } from "@tracecage/core";
+import type { Run, RunEvent, RunSummary, StoredInvocation } from "@tracecage/core";
 import type { SseEventMap, SseEventName } from "../../shared/api-types.js";
 
 export interface UiState {
   /** Newest first by startedAt. */
   runs: Run[];
   summaries: Record<string, RunSummary>;
-  invocations: Record<string, McpInvocation[]>;
+  invocations: Record<string, StoredInvocation[]>;
   events: Record<string, RunEvent[]>;
 }
 

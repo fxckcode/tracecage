@@ -34,6 +34,38 @@ const namedPathSchema = z.object({
   path: z.string().min(1),
 });
 
+const regexSource = z.string().refine(
+  (source) => {
+    try {
+      new RegExp(source);
+      return true;
+    } catch {
+      return false;
+    }
+  },
+  { message: "must be a valid regular expression" },
+);
+
+const redactionSchema = z
+  .object({
+    keys: z.array(regexSource).default([]),
+    patterns: z.array(regexSource).default([]),
+  })
+  .strict();
+
+const networkSchema = z
+  .object({
+    mode: z.enum(["open", "allowlist", "none"]).default("open"),
+    allow: z
+      .array(z.string().regex(/^(\*\.)?[a-zA-Z0-9.-]+(:\d{1,5})?$/, 'expected "host[:port]"'))
+      .default([]),
+  })
+  .strict();
+
+const otelSchema = z
+  .object({ endpoint: z.string().url(), headers: z.record(z.string()).optional() })
+  .strict();
+
 export const traceCageConfigSchema = z
   .object({
     version: z.literal(1),
@@ -55,6 +87,11 @@ export const traceCageConfigSchema = z
       }),
     skills: z.array(namedPathSchema).default([]),
     plugins: z.array(namedPathSchema).default([]),
+    redaction: redactionSchema.default({}),
+    network: networkSchema.default({}),
+    /** OCI runtime for the agent container, e.g. a microVM runtime (experimental). */
+    runtime: z.string().min(1).optional(),
+    otel: otelSchema.optional(),
   })
   .strict();
 export type TraceCageConfig = z.infer<typeof traceCageConfigSchema>;

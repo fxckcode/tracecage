@@ -1,8 +1,9 @@
-import { existsSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
-import { AGENT_IDS, ConfigError, loadConfig } from "@tracecage/core";
+import { existsSync, statSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { AGENT_IDS, ConfigError, adapterFor, loadConfig } from "@tracecage/core";
 import { startDashboardServer } from "@tracecage/dashboard";
 import { Command } from "commander";
+import { authAgent, runAgent } from "./runner.js";
 import { SAMPLE_CONFIG } from "./sample-config.js";
 
 const NOT_IMPLEMENTED = 2;
@@ -35,9 +36,13 @@ export function createProgram(): Command {
     .command("auth")
     .description("Authenticate an agent inside its isolated Docker volume")
     .argument("<agent>", `agent id (${AGENT_IDS.join("|")})`)
-    .action((agent: string) => {
-      console.error(`tracecage auth ${agent}: not implemented yet (see issues #5, #6, #10, #11)`);
-      process.exitCode = NOT_IMPLEMENTED;
+    .action(async (agent: string) => {
+      try {
+        process.exitCode = await authAgent(adapterFor(agent));
+      } catch (error) {
+        console.error(error instanceof Error ? error.message : String(error));
+        process.exitCode = 1;
+      }
     });
 
   program
@@ -45,7 +50,12 @@ export function createProgram(): Command {
     .description("Execute a scenario against one or more agents in Docker sandboxes")
     .option("--config <path>", "path to tracecage.yaml", "tracecage.yaml")
     .option("--agents <ids>", "comma-separated subset of agents to run")
-    .action((options: { config: string; agents?: string }) => {
+    .option("--unredacted", "DEBUG ONLY: store MCP arguments and responses without redaction")
+    .action(async (options: { config: string; agents?: string; unredacted?: boolean }) => {
+      const abort = new AbortController();
+      const interrupt = () => abort.abort();
+      process.once("SIGINT", interrupt);
+      process.once("SIGTERM", interrupt);
       try {
         const config = loadConfig(options.config);
         const agents = options.agents
@@ -63,16 +73,38 @@ export function createProgram(): Command {
             );
           }
         }
-        console.log(
-          `Scenario "${config.name}": agents=${agents.join(",")} workspace=${config.workspace}`,
-        );
+        const adapters = agents.map(adapterFor);
+        if (!statSync(config.workspace, { throwIfNoEntry: false })?.isDirectory()) {
+          throw new ConfigError(`workspace is not a directory: ${config.workspace}`);
+        }
+        const configDir = dirname(resolve(options.config));
+        if (options.unredacted) {
+          console.warn(
+            "WARNING: --unredacted stores credentials and payloads in plain text under " +
+              "TRACECAGE_HOME. Use test accounts only and delete the run afterwards.",
+          );
+        }
+        for (const adapter of adapters) {
+          const { run, invocations, diff, runDir } = await runAgent(config, adapter, {
+            configDir,
+            signal: abort.signal,
+            unredacted: options.unredacted,
+            onOutput: (stream, chunk) => process[stream].write(chunk),
+          });
+          const calls = invocations.filter((i) => i.method === "tools/call").length;
+          console.log(
+            `\n${adapter.id}: ${run.status} (exit ${run.exitCode}), ${calls} tool calls, ` +
+              `files +${diff.filesAdded} ~${diff.filesModified} -${diff.filesDeleted}\n${runDir}`,
+          );
+          if (run.status !== "success") process.exitCode = 1;
+        }
       } catch (error) {
-        console.error(error instanceof ConfigError ? error.message : String(error));
+        console.error(error instanceof Error ? error.message : String(error));
         process.exitCode = 1;
-        return;
+      } finally {
+        process.off("SIGINT", interrupt);
+        process.off("SIGTERM", interrupt);
       }
-      console.error("runtime not implemented yet (see #3)");
-      process.exitCode = NOT_IMPLEMENTED;
     });
 
   program

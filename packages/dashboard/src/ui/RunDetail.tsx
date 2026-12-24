@@ -1,4 +1,10 @@
-import type { McpInvocation, Run, RunEvent, RunSummary, WorkspaceDiff } from "@tracecage/core";
+import type {
+  Run,
+  RunEvent,
+  RunSummary,
+  StoredInvocation,
+  StoredWorkspaceDiff,
+} from "@tracecage/core";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api.js";
 import { statusBadge } from "./lib/badges.js";
@@ -15,7 +21,7 @@ function JsonBlock({ value }: { value: unknown }) {
   return <pre className="json">{JSON.stringify(value, null, 2)}</pre>;
 }
 
-function InvocationRow({ inv, maxLatency }: { inv: McpInvocation; maxLatency: number }) {
+function InvocationRow({ inv, maxLatency }: { inv: StoredInvocation; maxLatency: number }) {
   const [open, setOpen] = useState(false);
   return (
     <li className="invocation">
@@ -67,7 +73,7 @@ function InvocationRow({ inv, maxLatency }: { inv: McpInvocation; maxLatency: nu
   );
 }
 
-function InvocationTimeline({ invocations }: { invocations: McpInvocation[] }) {
+function InvocationTimeline({ invocations }: { invocations: StoredInvocation[] }) {
   const max = Math.max(0, ...invocations.map((i) => i.latencyMs));
   if (invocations.length === 0) return <p className="empty">No MCP invocations recorded.</p>;
   return (
@@ -79,7 +85,7 @@ function InvocationTimeline({ invocations }: { invocations: McpInvocation[] }) {
   );
 }
 
-function DiffView({ diff }: { diff: WorkspaceDiff | null }) {
+function DiffView({ diff }: { diff: StoredWorkspaceDiff | null }) {
   if (!diff) return <p className="empty">No workspace diff recorded for this run.</p>;
   const sections = splitUnifiedDiff(diff.patch ?? "");
   return (
@@ -172,9 +178,9 @@ export function RunDetail({ runId, live }: { runId: string; live: UiState }) {
   const [tab, setTab] = useState<Tab>("invocations");
   const [run, setRun] = useState<Run | null>(null);
   const [summary, setSummary] = useState<RunSummary | null>(null);
-  const [invocations, setInvocations] = useState<McpInvocation[]>([]);
+  const [invocations, setInvocations] = useState<StoredInvocation[]>([]);
   const [events, setEvents] = useState<RunEvent[]>([]);
-  const [diff, setDiff] = useState<WorkspaceDiff | null>(null);
+  const [diff, setDiff] = useState<StoredWorkspaceDiff | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
