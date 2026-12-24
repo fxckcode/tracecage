@@ -215,7 +215,7 @@ describe("buildComparisonMatrix", () => {
     const labels = rows.map((r) => r.label);
     expect(labels).toEqual([
       "Status",
-      "MCP calls",
+      "MCP requests",
       "Tools",
       "Avg latency",
       "P95 latency",

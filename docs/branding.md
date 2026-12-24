@@ -5,7 +5,8 @@ with the system monospace/sans stack.
 
 ## Palette
 
-The palette is the dashboard's dark theme (`packages/dashboard/src/ui/styles.css`).
+These colors are used by the SVG assets below. The dashboard has its own, quieter palette, defined as
+custom properties at the top of `packages/dashboard/src/ui/styles.css`.
 
 | Token | Hex | Use |
 | --- | --- | --- |
