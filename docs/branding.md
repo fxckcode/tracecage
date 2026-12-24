@@ -21,14 +21,19 @@ The SVG lettering is outlined and needs no external fonts.
 
 ## Dashboard palette
 
+Defined as custom properties at the top of `packages/dashboard/src/ui/styles.css`.
+
 | Color | Hex | Use |
 | --- | --- | --- |
 | Ink | `#121212` | Background, text on signal |
+| Frame | `#161616` | Sidebar and trace tree |
 | Surface | `#1B1B1B` | Cards and controls |
+| Rule | `#292929` | Decorative dividers |
 | Paper | `#E4E4E2` | Primary text |
-| Signal | `#B5C286` | Trace, active navigation, focus and success |
 | Mist | `#9C9C9C` | Secondary text on dark surfaces |
-| Rule | `#343434` | Decorative dividers |
+| Signal | `#B5C286` | Logo, active tab and focus |
+| Success | `#86B59A` | Requests and runs that succeeded |
+| Running | `#93A9C2` | Live runs |
 | Warning | `#CDAE74` | No call or reconnecting |
 | Error | `#CF8779` | Failures |
 
@@ -36,6 +41,7 @@ The palette is deliberately muted: neutral charcoal surfaces and one sage accent
 
 Never use signal text on paper. Pair state colors with labels.
 The local dashboard loads its assets locally, without a font or image CDN.
+Space Grotesk and IBM Plex Mono are bundled under the SIL Open Font License.
 
 ## Badge
 

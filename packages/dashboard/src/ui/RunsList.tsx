@@ -1,43 +1,37 @@
-import type { Run, StoredRunStatus } from "@tracecage/core";
+import type { Run, RunSummary, StoredRunStatus } from "@tracecage/core";
 import { useEffect, useMemo, useState } from "react";
 import { api } from "./api.js";
-import { statusBadge } from "./lib/badges.js";
-import { formatDuration, formatTimestamp } from "./lib/state.js";
+import { AgentTile, Segmented, StatusText } from "./components.js";
+import { runHref } from "./hooks.js";
+import { filterRuns, shortId } from "./lib/runs.js";
+import { formatDuration, formatMs, formatTimestamp } from "./lib/state.js";
 import type { UiState } from "./lib/state.js";
 
-export function Badge({ run }: { run: Pick<Run, "status" | "errorClass"> }) {
-  const { label, tone } = statusBadge(run);
-  return <span className={`badge badge-${tone}`}>{label}</span>;
-}
-
-const AGENTS = ["claude", "codex", "opencode", "agy"];
 const STATUSES: { value: StoredRunStatus | ""; label: string }[] = [
-  { value: "", label: "All statuses" },
+  { value: "", label: "All" },
   { value: "running", label: "Running" },
   { value: "success", label: "Success" },
   { value: "error", label: "Error" },
   { value: "no_mcp_called", label: "No MCP Called" },
 ];
 
-export function RunsList({ live }: { live: UiState }) {
-  const [agent, setAgent] = useState("");
+export function RunsList({ agent, live }: { agent?: string; live: UiState }) {
   const [status, setStatus] = useState<StoredRunStatus | "">("");
-  const [serverRuns, setServerRuns] = useState<
-    { run: Run; summary: import("@tracecage/core").RunSummary }[] | null
-  >(null);
+  const [search, setSearch] = useState("");
+  const [serverRuns, setServerRuns] = useState<{ run: Run; summary: RunSummary }[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     api
-      .listRuns({ agent: agent || undefined, status: status || undefined })
+      .listRuns({ agent, status: status || undefined })
       .then((r) => {
         if (!cancelled) {
           setServerRuns(r.runs);
           setError(null);
         }
       })
-      .catch((e) => !cancelled && setError(String(e)));
+      .catch((e) => !cancelled && setError(e instanceof Error ? e.message : String(e)));
     return () => {
       cancelled = true;
     };
@@ -52,97 +46,116 @@ export function RunsList({ live }: { live: UiState }) {
     }
     const out = [...merged.values()];
     out.sort((a, b) => b.startedAt - a.startedAt || a.id.localeCompare(b.id));
-    return out;
-  }, [serverRuns, live.runs]);
+    return filterRuns(out, { agent, status, search });
+  }, [serverRuns, live.runs, agent, status, search]);
 
   const summaries = useMemo(() => {
     const map = Object.fromEntries((serverRuns ?? []).map((r) => [r.run.id, r.summary]));
     return { ...map, ...live.summaries };
   }, [serverRuns, live.summaries]);
 
+  const filtered = Boolean(agent || status || search.trim());
+
   return (
-    <section aria-label="Runs">
+    <section aria-label="Runs" className="page">
       <div className="toolbar">
-        <select
-          aria-label="Filter by agent"
-          value={agent}
-          onChange={(e) => setAgent(e.target.value)}
-        >
-          <option value="">All agents</option>
-          {AGENTS.map((a) => (
-            <option key={a} value={a}>
-              {a}
-            </option>
-          ))}
-        </select>
-        <select
-          aria-label="Filter by status"
-          value={status}
-          onChange={(e) => setStatus(e.target.value as StoredRunStatus | "")}
-        >
-          {STATUSES.map((s) => (
-            <option key={s.value} value={s.value}>
-              {s.label}
-            </option>
-          ))}
-        </select>
+        <h1>Runs</h1>
+        <input
+          type="search"
+          aria-label="Search runs"
+          placeholder="Search scenario, agent or ID"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+        />
+        <Segmented label="Status" value={status} options={STATUSES} onChange={setStatus} />
+        {filtered && (
+          <button
+            type="button"
+            className="button button-quiet"
+            onClick={() => {
+              setStatus("");
+              setSearch("");
+              window.location.hash = "#/";
+            }}
+          >
+            Clear filters
+          </button>
+        )}
       </div>
 
       {error && (
-        <p role="alert" className="error-text">
-          {error}
-        </p>
+        <div role="alert" className="notice notice-error">
+          <strong>Runs could not be loaded</strong>
+          <span className="mono">{error}</span>
+        </div>
       )}
 
-      <table className="runs-table">
-        <thead>
-          <tr>
-            <th>Agent</th>
-            <th>Scenario</th>
-            <th>Status</th>
-            <th>Started</th>
-            <th>Duration</th>
-            <th className="num">Calls</th>
-            <th className="num">Errors</th>
-          </tr>
-        </thead>
-        <tbody>
-          {runs.map((run) => (
-            <tr key={run.id}>
-              <td>
-                <a href={`#/runs/${encodeURIComponent(run.id)}`}>{run.agent}</a>
-                {run.batchId && (
-                  <>
-                    {" "}
-                    <a
-                      href={`#/batches/${encodeURIComponent(run.batchId)}`}
-                      className="batch-link"
-                      title="batch comparison"
-                    >
-                      ⧉
-                    </a>
-                  </>
-                )}
-              </td>
-              <td>{run.scenarioName}</td>
-              <td>
-                <Badge run={run} />
-              </td>
-              <td>{formatTimestamp(run.startedAt)}</td>
-              <td>{formatDuration(run.startedAt, run.finishedAt)}</td>
-              <td className="num">{summaries[run.id]?.invocationCount ?? "—"}</td>
-              <td className="num">{summaries[run.id]?.errorCount ?? "—"}</td>
-            </tr>
-          ))}
-          {runs.length === 0 && (
-            <tr>
-              <td colSpan={7} className="empty">
-                No runs yet — execute `tracecage run` or `bun scripts/seed.ts`.
-              </td>
-            </tr>
+      {serverRuns !== null && runs.length === 0 ? (
+        <div className="blank card">
+          {filtered ? (
+            <h2>No matching runs</h2>
+          ) : (
+            <>
+              <h2>No runs yet</h2>
+              <p className="muted">Start a scenario from the CLI.</p>
+              <code>bun run tracecage run --config fixtures/tracecage.yaml</code>
+            </>
           )}
-        </tbody>
-      </table>
+        </div>
+      ) : (
+        <div className="card table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Status</th>
+                <th>Scenario</th>
+                <th>Agent</th>
+                <th className="wide-only">Run ID</th>
+                <th>Started</th>
+                <th className="num">Duration</th>
+                <th className="num wide-only">MCP requests</th>
+                <th className="num wide-only">Errors</th>
+                <th className="num wide-only">Avg latency</th>
+              </tr>
+            </thead>
+            <tbody>
+              {runs.map((run) => {
+                const summary = summaries[run.id];
+                return (
+                  <tr key={run.id}>
+                    <td>
+                      <StatusText run={run} />
+                    </td>
+                    <td>
+                      <a href={runHref(run.id)} className="row-link">
+                        {run.scenarioName}
+                      </a>
+                    </td>
+                    <td>
+                      <span className="run-agent">
+                        <AgentTile agent={run.agent} />
+                        {run.agent}
+                      </span>
+                    </td>
+                    <td className="mono muted wide-only" title={run.id}>
+                      {shortId(run.id)}
+                    </td>
+                    <td className="mono">{formatTimestamp(run.startedAt)}</td>
+                    <td className="mono num">{formatDuration(run.startedAt, run.finishedAt)}</td>
+                    <td className="mono num wide-only">{summary?.invocationCount ?? "—"}</td>
+                    <td
+                      className={`mono num wide-only ${summary?.errorCount ? "error-text" : "muted"}`}
+                    >
+                      {summary?.errorCount ?? "—"}
+                    </td>
+                    <td className="mono num wide-only">{formatMs(summary?.avgLatencyMs)}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
     </section>
   );
 }
