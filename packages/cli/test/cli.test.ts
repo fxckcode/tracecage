@@ -14,7 +14,11 @@ function run(args: string[]) {
   return program
     .parseAsync(["bun", "tracecage", ...args])
     .then(() => process.exitCode ?? 0)
-    .catch((e: { exitCode?: number }) => e.exitCode ?? 1);
+    .catch((e: { exitCode?: number }) => e.exitCode ?? 1)
+    .finally(() => {
+      // Left set, it becomes the exit status of `bun test` even when every test passes.
+      process.exitCode = 0;
+    });
 }
 
 describe("tracecage init", () => {

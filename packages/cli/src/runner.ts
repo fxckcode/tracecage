@@ -10,6 +10,7 @@ import {
   FileTraceSink,
   type McpInvocation,
   PROXY_ENV,
+  type RedactionOptions,
   type RunRecord,
   SqliteTraceSink,
   type TraceCageConfig,
@@ -58,6 +59,8 @@ export interface RunOptions {
   configDir: string;
   /** Groups this run with sibling agent runs launched together. */
   batchId?: string;
+  /** Called once the run is recorded, so a caller can reuse it if the run later throws. */
+  onRun?: (run: RunRecord) => void;
   sink?: TraceSink;
   docker?: Docker;
   signal?: AbortSignal;
@@ -80,6 +83,55 @@ export interface RunOutcome {
 /** File run-artifacts + SQLite, the same sinks `tracecage dashboard` reads. */
 export function defaultTraceSink(): TraceSink {
   return new CompositeTraceSink([new FileTraceSink(), new SqliteTraceSink(openTraceStore())]);
+}
+
+/**
+ * Reads the gateway's event log. A process killed mid-write leaves a partial line, which
+ * must not discard the events recorded before it.
+ */
+function readInvocations(path: string, warn: (message: string) => void): McpInvocation[] {
+  if (!existsSync(path)) return [];
+  const invocations: McpInvocation[] = [];
+  let unreadable = 0;
+  for (const line of readFileSync(path, "utf8").split("\n")) {
+    if (!line) continue;
+    try {
+      invocations.push(JSON.parse(line));
+    } catch {
+      unreadable++;
+    }
+  }
+  if (unreadable) warn(`skipped ${unreadable} unreadable MCP event line(s)`);
+  return invocations;
+}
+
+/**
+ * Persists agent output one complete line at a time, so a credential split across two
+ * chunks is still masked. `flush` stores whatever is left without a trailing newline.
+ */
+function redactedOutput(
+  options: RedactionOptions,
+  save: (stream: "stdout" | "stderr", message: string) => void,
+) {
+  const pending = { stdout: "", stderr: "" };
+  const emit = (stream: "stdout" | "stderr", text: string) => {
+    if (text)
+      save(stream, String(redact(text, { ...options, maxBytes: Number.POSITIVE_INFINITY })));
+  };
+  return {
+    write(stream: "stdout" | "stderr", chunk: string) {
+      const text = pending[stream] + chunk;
+      const end = text.lastIndexOf("\n") + 1;
+      pending[stream] = text.slice(end);
+      emit(stream, text.slice(0, end));
+    },
+    flush() {
+      for (const stream of ["stdout", "stderr"] as const) {
+        emit(stream, pending[stream]);
+        pending[stream] = "";
+      }
+    },
+  };
 }
 
 export async function runAgent(
@@ -115,6 +167,23 @@ export async function runAgent(
     workspaceSrc: config.workspace,
   };
   sink.saveRun(run);
+  options.onRun?.(run);
+
+  const configured = config.mcp_servers.flatMap((server) =>
+    Object.values((server.transport === "stdio" ? server.env : server.headers) ?? {}),
+  );
+  const output = redactedOutput({ ...redaction, secrets: configured }, (type, message) =>
+    sink.saveEvent?.(run.id, { type, message }),
+  );
+
+  // Events are copied out before the workspace diff, so they survive a later sandbox failure.
+  let traced: McpInvocation[] | undefined;
+  const persistInvocations = () => {
+    if (traced) return traced;
+    traced = readInvocations(join(outputDir, EVENTS_FILE), warn);
+    for (const invocation of traced) sink.saveInvocation(run.id, invocation);
+    return traced;
+  };
 
   try {
     const result = await runSandbox(
@@ -135,21 +204,14 @@ export async function runAgent(
         outputDir,
         onOutput: (stream, chunk) => {
           options.onOutput?.(stream, chunk);
-          sink.saveEvent?.(run.id, { type: stream, message: chunk });
+          output.write(stream, chunk);
         },
         signal: options.signal,
       },
       docker,
     );
 
-    const events = join(outputDir, EVENTS_FILE);
-    const invocations: McpInvocation[] = existsSync(events)
-      ? readFileSync(events, "utf8")
-          .split("\n")
-          .filter(Boolean)
-          .map((line) => JSON.parse(line))
-      : [];
-    for (const invocation of invocations) sink.saveInvocation(run.id, invocation);
+    const invocations = persistInvocations();
     sink.saveDiff(run.id, result.diff);
 
     const called = invocations.some((i) => i.method === "tools/call");
@@ -174,8 +236,11 @@ export async function runAgent(
     };
   } catch (error) {
     run.status = "error";
+    run.errorMessage = String(redact(error instanceof Error ? error.message : error, redaction));
+    persistInvocations();
     throw error;
   } finally {
+    output.flush();
     run.finishedAt ??= new Date().toISOString();
     sink.saveRun(run);
     rmSync(outputDir, { recursive: true, force: true });
