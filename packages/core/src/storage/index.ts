@@ -619,14 +619,20 @@ export class TraceStore {
     const runs = empty();
     const days = new Map<string, Record<RunStatus, number>>();
     const counts = this.stmt(
-      `SELECT date(started_at / 1000, 'unixepoch', 'localtime') AS day, status, COUNT(*) AS n
-         FROM runs WHERE started_at >= ? GROUP BY day, status ORDER BY day`,
-    ).all(since) as { day: string; status: RunStatus; n: number }[];
-    for (const { day, status, n } of counts) {
+      "SELECT started_at, status FROM runs WHERE started_at >= ? ORDER BY started_at",
+    ).all(since) as { started_at: number; status: RunStatus }[];
+    const localDay = (epochMs: number) => {
+      const d = new Date(epochMs);
+      const mm = String(d.getMonth() + 1).padStart(2, "0");
+      const dd = String(d.getDate()).padStart(2, "0");
+      return `${d.getFullYear()}-${mm}-${dd}`;
+    };
+    for (const { started_at: startedAt, status } of counts) {
+      const day = localDay(startedAt);
       const entry = days.get(day) ?? empty();
-      entry[status] += n;
+      entry[status] += 1;
       days.set(day, entry);
-      runs[status] += n;
+      runs[status] += 1;
     }
 
     // Servers come from every method: one that was only listed is still in use.
