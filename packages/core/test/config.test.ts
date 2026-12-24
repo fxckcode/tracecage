@@ -66,4 +66,16 @@ describe("parseConfig", () => {
   test("rejects unknown top-level keys", () => {
     expect(() => parseConfig(`${VALID}\nbogus: true\n`)).toThrow(ConfigError);
   });
+
+  test("fills the nested redaction and network defaults", () => {
+    const config = parseConfig(VALID);
+    expect(config.redaction).toEqual({ keys: [], patterns: [] });
+    expect(config.network).toEqual({ mode: "open", allow: [] });
+  });
+
+  test("keeps string maps and rejects non-string values", () => {
+    const withEnv = VALID.replace("command: bun", "command: bun\n    env: { TOKEN: abc }");
+    expect(parseConfig(withEnv).mcp_servers[0]).toMatchObject({ env: { TOKEN: "abc" } });
+    expect(() => parseConfig(withEnv.replace("abc", "[1]"))).toThrow(/mcp_servers\.0\.env\.TOKEN/);
+  });
 });
