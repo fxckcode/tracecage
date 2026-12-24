@@ -43,6 +43,15 @@ export {
   openTraceStore,
   resolveTraceCageHome,
 } from "./storage/index.js";
+export {
+  type RemoveTraceOptions,
+  type TraceRemovalErrorCode,
+  type TraceRemovalFailure,
+  type TraceRemovalResult,
+  TraceRemovalError,
+  removeTrace,
+  traceRunArtifactDir,
+} from "./storage/removal.js";
 export { CompositeTraceSink, SqliteTraceSink } from "./storage/sink.js";
 export * from "./sandbox/index.js";
 export {
