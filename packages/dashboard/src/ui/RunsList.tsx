@@ -1,12 +1,15 @@
-import type { Run, RunSummary, StoredRunStatus } from "@tracecage/core";
-import { useEffect, useMemo, useState } from "react";
+import type { StoredRunStatus } from "@tracecage/core";
+import { useState } from "react";
 import { Metrics } from "./Metrics.js";
+import { Pager } from "./Pager.js";
 import { api } from "./api.js";
 import { AgentTile, Segmented, StatusText } from "./components.js";
-import { runHref } from "./hooks.js";
-import { filterRuns, shortId } from "./lib/runs.js";
+import { runHref, useLiveQuery } from "./hooks.js";
+import { applyLiveRuns, shortId } from "./lib/runs.js";
 import { formatDuration, formatMs, formatStarted } from "./lib/state.js";
 import type { UiState } from "./lib/state.js";
+
+const PAGE_SIZE = 50;
 
 const STATUSES: { value: StoredRunStatus | ""; label: string }[] = [
   { value: "", label: "All" },
@@ -19,43 +22,42 @@ const STATUSES: { value: StoredRunStatus | ""; label: string }[] = [
 export function RunsList({ agent, live }: { agent?: string; live: UiState }) {
   const [status, setStatus] = useState<StoredRunStatus | "">("");
   const [search, setSearch] = useState("");
-  const [serverRuns, setServerRuns] = useState<{ run: Run; summary: RunSummary }[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [page, setPage] = useState(0);
+  // Newest start time when the first page was left; later pages ignore runs started after it.
+  const [until, setUntil] = useState<number>();
 
-  useEffect(() => {
-    let cancelled = false;
-    api
-      .listRuns({ agent, status: status || undefined })
-      .then((r) => {
-        if (!cancelled) {
-          setServerRuns(r.runs);
-          setError(null);
-        }
-      })
-      .catch((e) => !cancelled && setError(e instanceof Error ? e.message : String(e)));
-    return () => {
-      cancelled = true;
-    };
-  }, [agent, status]);
+  // The agent lives in the address, so a change there also returns to page one.
+  const [shownAgent, setShownAgent] = useState(agent);
+  if (agent !== shownAgent) {
+    setShownAgent(agent);
+    setPage(0);
+  }
 
-  // Merge server-fetched rows with live updates (live wins by recency of update).
-  const runs = useMemo(() => {
-    const merged = new Map((serverRuns ?? []).map((r) => [r.run.id, r.run]));
-    for (const r of live.runs) {
-      const existing = merged.get(r.id);
-      if (!existing || r.updatedAt >= existing.updatedAt) merged.set(r.id, r);
-    }
-    const out = [...merged.values()];
-    out.sort((a, b) => b.startedAt - a.startedAt || a.id.localeCompare(b.id));
-    return filterRuns(out, { agent, status, search });
-  }, [serverRuns, live.runs, agent, status, search]);
+  const q = search.trim();
+  const filters = {
+    agent,
+    status,
+    q,
+    until: page > 0 ? until : undefined,
+    limit: PAGE_SIZE,
+    offset: page * PAGE_SIZE,
+  };
+  // Only the first page reloads on live updates; later pages update their rows in place.
+  const { data, error } = useLiveQuery(
+    JSON.stringify(filters),
+    () => api.listRuns(filters),
+    page === 0 ? live.runs : null,
+  );
 
-  const summaries = useMemo(() => {
-    const map = Object.fromEntries((serverRuns ?? []).map((r) => [r.run.id, r.summary]));
-    return { ...map, ...live.summaries };
-  }, [serverRuns, live.summaries]);
+  const rows = applyLiveRuns(data?.runs ?? [], live.runs, live.summaries);
+  const runs = rows.map((row) => row.run);
+  const summaries = Object.fromEntries(rows.map((row) => [row.run.id, row.summary]));
+  const filtered = Boolean(agent || status || q);
 
-  const filtered = Boolean(agent || status || search.trim());
+  const goTo = (next: number) => {
+    if (page === 0) setUntil(data?.runs[0]?.run.startedAt);
+    setPage(next);
+  };
 
   return (
     <section aria-label="Runs" className="page">
@@ -66,9 +68,20 @@ export function RunsList({ agent, live }: { agent?: string; live: UiState }) {
           aria-label="Search runs"
           placeholder="Search scenario, agent or ID"
           value={search}
-          onChange={(e) => setSearch(e.target.value)}
+          onChange={(e) => {
+            setSearch(e.target.value);
+            setPage(0);
+          }}
         />
-        <Segmented label="Status" value={status} options={STATUSES} onChange={setStatus} />
+        <Segmented
+          label="Status"
+          value={status}
+          options={STATUSES}
+          onChange={(value) => {
+            setStatus(value);
+            setPage(0);
+          }}
+        />
         {filtered && (
           <button
             type="button"
@@ -76,6 +89,7 @@ export function RunsList({ agent, live }: { agent?: string; live: UiState }) {
             onClick={() => {
               setStatus("");
               setSearch("");
+              setPage(0);
               window.location.hash = "#/";
             }}
           >
@@ -93,7 +107,7 @@ export function RunsList({ agent, live }: { agent?: string; live: UiState }) {
         </div>
       )}
 
-      {serverRuns !== null && runs.length === 0 ? (
+      {data && runs.length === 0 ? (
         <div className="blank card">
           {filtered ? (
             <h2>No matching runs</h2>
@@ -159,6 +173,8 @@ export function RunsList({ agent, live }: { agent?: string; live: UiState }) {
           </table>
         </div>
       )}
+
+      {data && <Pager page={page} pageSize={PAGE_SIZE} total={data.total} onPage={goTo} />}
     </section>
   );
 }

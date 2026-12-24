@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { Run, StoredInvocation } from "@tracecage/core";
 import { callsHref, parseHash, runHref } from "../src/ui/hooks.js";
 import { ACTIVITY_ROWS, buildActivity } from "../src/ui/lib/activity.js";
-import { filterRuns, latestRunByAgent } from "../src/ui/lib/runs.js";
+import { latestRunByAgent } from "../src/ui/lib/runs.js";
 import {
   RUN_SPAN_ID,
   buildTrace,
@@ -163,14 +163,6 @@ describe("payloads", () => {
 
 describe("runs", () => {
   const other = { ...run, id: "codex-2-123456", agent: "codex", status: "error" as const };
-
-  test("filters by agent, status and text", () => {
-    const runs = [run, other];
-    expect(filterRuns(runs, { agent: "codex" })).toEqual([other]);
-    expect(filterRuns(runs, { status: "success" })).toEqual([run]);
-    expect(filterRuns(runs, { search: " ABCDEF " })).toEqual([run]);
-    expect(filterRuns(runs, {})).toEqual(runs);
-  });
 
   test("keeps the latest state of the latest run per agent", () => {
     const newer = { ...run, id: "claude-3-999999", startedAt: 3000, status: "running" as const };

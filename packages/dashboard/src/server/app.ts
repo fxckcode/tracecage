@@ -45,18 +45,29 @@ export function createApp({ store, hub, staticDir }: CreateAppOptions): Hono {
     if (status !== undefined && !RUN_STATUSES.has(status as StoredRunStatus)) {
       return c.json({ error: `invalid status "${status}"` }, 400);
     }
+    const until = intParam(q.until, Number.MAX_SAFE_INTEGER, 0, Number.MAX_SAFE_INTEGER);
+    if (until === null) return c.json({ error: "until must be epoch milliseconds" }, 400);
+    const filters = {
+      agent: q.agent,
+      status: status as StoredRunStatus | undefined,
+      scenario: q.scenario,
+      batchId: q.batch,
+      search: q.q,
+      until: q.until === undefined ? undefined : until,
+    };
     const runs = store
       .listRuns({
-        agent: q.agent,
-        status: status as StoredRunStatus | undefined,
-        scenario: q.scenario,
-        batchId: q.batch,
+        ...filters,
         limit: q.limit === undefined ? undefined : Number(q.limit),
         offset: q.offset === undefined ? undefined : Number(q.offset),
       })
       .map((run) => ({ run, summary: store.getRunSummary(run.id) }));
-    return c.json({ runs });
+    return c.json({ runs, total: store.countRuns(filters) });
   });
+
+  api.get("/agents", (c) => c.json({ agents: store.latestRunsByAgent() }));
+
+  api.get("/totals", (c) => c.json(store.getTotals()));
 
   api.get("/runs/:id", (c) => {
     const run = store.getRun(c.req.param("id"));

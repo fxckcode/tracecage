@@ -89,7 +89,7 @@ describe("openTraceStore", () => {
     const second = open({ dbPath });
     const db = (second as unknown as { db: Database }).db;
     expect((db.query("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(
-      1,
+      2,
     );
     const tables = (
       db.query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as {
