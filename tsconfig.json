@@ -1,0 +1,9 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "paths": {
+      "@tracecage/*": ["./packages/*/src"]
+    }
+  },
+  "include": ["packages/*/src", "packages/*/test"]
+}
