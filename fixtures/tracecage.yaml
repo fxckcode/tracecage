@@ -2,7 +2,7 @@
 # Run from the repo root:  tracecage run --config fixtures/tracecage.yaml
 version: 1
 name: fixture-smoke
-agents: [claude]
+agents: [claude, codex]
 workspace: ./workspace
 prompt: "Call the echo tool on both ref-stdio and ref-http with the text 'hello from tracecage'"
 timeout_seconds: 300

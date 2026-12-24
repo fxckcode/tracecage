@@ -16,6 +16,10 @@ const sandboxSpec = {
 };
 
 describe("sample scenario", () => {
+  test("lists both claude and codex so the README comparison command works", () => {
+    expect(loadConfig(scenario).agents).toEqual(["claude", "codex"]);
+  });
+
   test("adds the host alias only when asked", () => {
     const alias = "host.docker.internal:host-gateway";
     expect(createArgs(sandboxSpec, "n", "vol")).not.toContain(alias);
