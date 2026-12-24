@@ -43,15 +43,15 @@ export function BatchesList() {
         <tbody>
           {(batches ?? []).map((b) => (
             <tr key={b.batchId}>
-              <td>
+              <td data-label="Batch">
                 <a href={`#/batches/${encodeURIComponent(b.batchId)}`} className="mono">
                   {b.batchId.slice(0, 8)}
                 </a>
               </td>
-              <td>{b.scenarioName}</td>
-              <td>{formatTimestamp(b.startedAt)}</td>
-              <td>{b.agents.join(", ")}</td>
-              <td className="muted">
+              <td data-label="Scenario">{b.scenarioName}</td>
+              <td data-label="Started">{formatTimestamp(b.startedAt)}</td>
+              <td data-label="Agents">{b.agents.join(", ")}</td>
+              <td data-label="Status" className="muted">
                 {b.statusCounts.success} ok · {b.statusCounts.error} err ·{" "}
                 {b.statusCounts.no_mcp_called} none
                 {b.statusCounts.running ? ` · ${b.statusCounts.running} running` : ""}
@@ -175,40 +175,42 @@ export function BatchDetail({ batchId, live }: { batchId: string; live: UiState 
         {scenario} <span className="muted mono">batch {batchId.slice(0, 8)}</span>
       </h1>
 
-      <table className="matrix">
-        <thead>
-          <tr>
-            <th />
-            {shown.map((e) => (
-              <th key={e.run.id}>
-                <a href={`#/runs/${encodeURIComponent(e.run.id)}`}>{e.run.agent}</a>
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row) => (
-            <tr key={row.label}>
-              <th>{row.label}</th>
-              {row.cells.map((cell, i) => (
-                <td
-                  key={shown[i]?.run.id ?? i}
-                  className={
-                    cell.tone === "best" ? "cell-best" : cell.tone === "worst" ? "cell-worst" : ""
-                  }
-                >
-                  {cell.badge ? (
-                    <span className={`badge badge-${cell.badge}`}>{cell.text}</span>
-                  ) : (
-                    cell.text
-                  )}
-                </td>
+      {/* biome-ignore lint/a11y/noNoninteractiveTabindex: keyboard users can scroll wide batches */}
+      <section className="matrix-scroll" aria-label="Agent metrics" tabIndex={0}>
+        <table className="matrix">
+          <thead>
+            <tr>
+              <th />
+              {shown.map((e) => (
+                <th key={e.run.id}>
+                  <a href={`#/runs/${encodeURIComponent(e.run.id)}`}>{e.run.agent}</a>
+                </th>
               ))}
             </tr>
-          ))}
-        </tbody>
-      </table>
-
+          </thead>
+          <tbody>
+            {rows.map((row) => (
+              <tr key={row.label}>
+                <th>{row.label}</th>
+                {row.cells.map((cell, i) => (
+                  <td
+                    key={shown[i]?.run.id ?? i}
+                    className={
+                      cell.tone === "best" ? "cell-best" : cell.tone === "worst" ? "cell-worst" : ""
+                    }
+                  >
+                    {cell.badge ? (
+                      <span className={`badge badge-${cell.badge}`}>{cell.text}</span>
+                    ) : (
+                      cell.text
+                    )}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </section>
       <h2>Side by side</h2>
       <div className="toolbar">
         {(

@@ -109,7 +109,7 @@ export function RunsList({ live }: { live: UiState }) {
         <tbody>
           {runs.map((run) => (
             <tr key={run.id}>
-              <td>
+              <td data-label="Agent">
                 <a href={`#/runs/${encodeURIComponent(run.id)}`}>{run.agent}</a>
                 {run.batchId && (
                   <>
@@ -124,14 +124,18 @@ export function RunsList({ live }: { live: UiState }) {
                   </>
                 )}
               </td>
-              <td>{run.scenarioName}</td>
-              <td>
+              <td data-label="Scenario">{run.scenarioName}</td>
+              <td data-label="Status">
                 <Badge run={run} />
               </td>
-              <td>{formatTimestamp(run.startedAt)}</td>
-              <td>{formatDuration(run.startedAt, run.finishedAt)}</td>
-              <td className="num">{summaries[run.id]?.invocationCount ?? "—"}</td>
-              <td className="num">{summaries[run.id]?.errorCount ?? "—"}</td>
+              <td data-label="Started">{formatTimestamp(run.startedAt)}</td>
+              <td data-label="Duration">{formatDuration(run.startedAt, run.finishedAt)}</td>
+              <td data-label="Calls" className="num">
+                {summaries[run.id]?.invocationCount ?? "—"}
+              </td>
+              <td data-label="Errors" className="num">
+                {summaries[run.id]?.errorCount ?? "—"}
+              </td>
             </tr>
           ))}
           {runs.length === 0 && (

@@ -55,6 +55,8 @@ select:focus-visible {
 
 .topbar {
   display: flex;
+  flex-wrap: wrap;
+  row-gap: 8px;
   align-items: center;
   justify-content: space-between;
   padding: 14px 0;
@@ -88,6 +90,7 @@ select:focus-visible {
 
 .toolbar {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   margin-bottom: 12px;
 }
@@ -111,6 +114,7 @@ select,
 .runs-table {
   width: 100%;
   border-collapse: collapse;
+  overflow-wrap: anywhere;
 }
 
 .runs-table th,
@@ -189,6 +193,7 @@ select,
 .run-header h1 {
   font-size: 20px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
 }
@@ -225,6 +230,8 @@ select,
 
 .invocation-head {
   display: flex;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
   align-items: center;
   gap: 12px;
   width: 100%;
@@ -416,10 +423,14 @@ nav a {
   color: var(--muted);
 }
 
+.matrix-scroll {
+  overflow-x: auto;
+  margin: 12px 0 24px;
+}
+
 .matrix {
   border-collapse: collapse;
   width: 100%;
-  margin: 12px 0 24px;
   font-size: 13px;
 }
 
@@ -431,9 +442,17 @@ nav a {
 }
 
 .matrix th:first-child {
+  position: sticky;
+  left: 0;
+  background: var(--bg);
   color: var(--muted);
   font-weight: 500;
   width: 140px;
+}
+
+.matrix td {
+  min-width: 120px;
+  overflow-wrap: anywhere;
 }
 
 .cell-best {
@@ -450,8 +469,79 @@ nav a {
   gap: 24px;
 }
 
+.compare-grid > div {
+  min-width: 0;
+}
+
+.run-header,
+.compare-grid,
+.kv,
+.file-list,
+.patch-head,
+.error-text,
+h1 {
+  overflow-wrap: anywhere;
+}
+
 @media (max-width: 900px) {
   .compare-grid {
     grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 760px) {
+  .runs-table,
+  .runs-table tbody,
+  .runs-table tr {
+    display: block;
+  }
+
+  .runs-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .runs-table tr {
+    padding: 8px 12px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    margin-bottom: 12px;
+  }
+
+  .runs-table td {
+    display: block;
+    padding: 4px 0;
+    border: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .runs-table td[data-label] {
+    position: relative;
+    padding-left: 92px;
+    text-align: right;
+  }
+
+  .runs-table td[data-label]::before {
+    content: attr(data-label);
+    position: absolute;
+    left: 0;
+    color: var(--muted);
+    font-weight: 600;
+  }
+
+  .matrix th:first-child {
+    min-width: 90px;
+    width: 90px;
+  }
+
+  .invocation-head {
+    gap: 8px;
+  }
+
+  .latency {
+    flex-basis: 100%;
   }
 }
