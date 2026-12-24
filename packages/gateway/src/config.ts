@@ -14,14 +14,16 @@ export interface GatewayConfig {
   port: number;
   servers: McpServerConfig[];
   redaction: RedactionOptions;
+  /** Environment added to every stdio server, e.g. proxy settings agents would filter out. */
+  env?: Record<string, string>;
 }
 
-export function upstreamFor(server: McpServerConfig): Transport {
+export function upstreamFor(server: McpServerConfig, env: Record<string, string> = {}): Transport {
   if (server.transport === "stdio") {
     return new StdioClientTransport({
       command: server.command,
       args: server.args,
-      env: { ...getDefaultEnvironment(), ...server.env },
+      env: { ...getDefaultEnvironment(), ...env, ...server.env },
       stderr: "inherit",
     });
   }

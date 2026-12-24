@@ -21,7 +21,7 @@ async function main(): Promise<void> {
     const server = config.servers.find((s) => s.name === rest[0] && s.transport === "stdio");
     if (!server) throw new Error(`unknown stdio server: ${rest[0]}`);
     const client = new StdioServerTransport();
-    await bridge(client, upstreamFor(server), recorderFor(config, server, emit));
+    await bridge(client, upstreamFor(server, config.env), recorderFor(config, server, emit));
     // The SDK transport does not notice end of input on its own.
     process.stdin.once("end", () => void client.close());
     return;

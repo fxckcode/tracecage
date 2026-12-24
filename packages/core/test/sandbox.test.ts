@@ -134,3 +134,34 @@ describe.skipIf(!live)("runSandbox against Docker", () => {
     }
   }, 180_000);
 });
+
+describe.skipIf(!live)("egress allowlist", () => {
+  test("reaches allowed hosts only, with and without the proxy", async () => {
+    const server = Bun.serve({ port: 0, hostname: "0.0.0.0", fetch: () => new Response("pong") });
+    const url = `http://host.docker.internal:${server.port}/`;
+    const fetching = (target: string) =>
+      `fetch("${target}").then(async r=>console.log(r.status, await r.text()),()=>console.log("unreachable"))`;
+    try {
+      const result = await runSandbox({
+        runId: `egress-${Date.now()}`,
+        image: "tracecage/base",
+        workspace: mkdtempSync(join(tmpdir(), "tracecage-ws-")),
+        allowedHosts: [`host.docker.internal:${server.port}`],
+        timeoutSeconds: 60,
+        command: [
+          "sh",
+          "-c",
+          `node -e '${fetching(url)}'; node -e '${fetching("http://example.com/")}'; NODE_USE_ENV_PROXY=0 node -e '${fetching(url)}'`,
+        ],
+      });
+      expect(result.stdout.split("\n").slice(0, 3)).toEqual([
+        "200 pong",
+        "unreachable",
+        "unreachable",
+      ]);
+      expect(result.denied).toEqual(["example.com:80"]);
+    } finally {
+      server.stop(true);
+    }
+  }, 180_000);
+});

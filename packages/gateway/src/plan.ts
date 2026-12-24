@@ -26,12 +26,14 @@ export interface GatewayPlan {
 export function planGateway(
   servers: McpServerConfig[],
   redaction: RedactionOptions = {},
+  env?: Record<string, string>,
 ): GatewayPlan {
   const config: GatewayConfig = {
     eventsPath: `${OUTPUT_DIR}/${EVENTS_FILE}`,
     port: PORT,
     servers,
     redaction,
+    env,
   };
   return {
     endpoints: servers.map(
