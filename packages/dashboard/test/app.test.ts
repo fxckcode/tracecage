@@ -219,6 +219,48 @@ describe("SSE /api/events", () => {
 });
 
 describe("batches API", () => {
+  test("batch summaries distinguish discovery and transport errors from tool failures", async () => {
+    const store = makeStore();
+    const discovery = store.createRun({ ...RUN, batchId: "b-discovery", agent: "claude" });
+    const transport = store.createRun({ ...RUN, batchId: "b-discovery", agent: "codex" });
+    for (const method of ["initialize", "tools/list"]) {
+      store.recordInvocation({
+        runId: discovery.id,
+        serverName: "ref",
+        transport: "stdio",
+        method,
+        latencyMs: 10,
+        status: "ok",
+      });
+    }
+    store.recordInvocation({
+      runId: transport.id,
+      serverName: "ref",
+      transport: "stdio",
+      method: "tools/call",
+      latencyMs: 20,
+      status: "error",
+      errorClass: "transport",
+    });
+    const detail = await (await makeApp(store).request("/api/batches/b-discovery")).json();
+    const first = detail.entries.find((e: { run: { id: string } }) => e.run.id === discovery.id);
+    const second = detail.entries.find((e: { run: { id: string } }) => e.run.id === transport.id);
+    expect(first.summary).toMatchObject({
+      protocolRequestCount: 2,
+      toolCallCount: 0,
+      failedToolCallCount: 0,
+      avgToolLatencyMs: null,
+      p95ToolLatencyMs: null,
+    });
+    expect(first.diff).toBeNull();
+    expect(second.summary).toMatchObject({
+      protocolErrorCount: 1,
+      transportErrorCount: 1,
+      toolCallCount: 1,
+      failedToolCallCount: 0,
+    });
+  });
+
   test("GET /api/batches and /api/batches/:id return grouped runs with summaries", async () => {
     const store = makeStore();
     const a = store.createRun({ ...RUN, batchId: "b-1", agent: "claude" });
