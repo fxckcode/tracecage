@@ -14,7 +14,10 @@ bun run build
 bun test
 ```
 
-Some integration tests require Docker and explicit opt-in; consult the tests and current documentation before running them. Never include credentials or private trace data in fixtures or reports.
+Tests that need Docker are opt-in: build the base image with
+`docker build -t tracecage/base:latest docker/base`, then run `bun test` with
+`TRACECAGE_DOCKER_TESTS=1` and `TRACECAGE_FIXTURE_IMAGE=tracecage/base:latest`. CI runs them
+weekly and on demand (the "Docker tests" workflow), not on every pull request. Never include credentials or private trace data in fixtures or reports.
 
 ## Changes and pull requests
 

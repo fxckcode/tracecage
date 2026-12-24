@@ -59,7 +59,9 @@ describe("sample scenario", () => {
   test.skipIf(!live)(
     "both servers answer from inside the sandbox",
     async () => {
-      const http = Bun.spawn(["bun", "fixtures/mcp/http-server.ts", "--port", "8787"], {
+      const host = process.platform === "linux" ? "0.0.0.0" : "127.0.0.1";
+      const args = ["fixtures/mcp/http-server.ts", "--port", "8787", "--host", host];
+      const http = Bun.spawn(["bun", ...args], {
         cwd: root,
         stderr: "pipe",
       });
