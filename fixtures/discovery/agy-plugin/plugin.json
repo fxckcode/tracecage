@@ -1,0 +1,9 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "tracecage-plugin-proof-49",
+  "displayName": "TraceCage Plugin Proof 49",
+  "version": "1.0.0",
+  "description": "Minimal local Antigravity plugin used for format validation without credentials.",
+  "suggestedPrompts": ["Run the TraceCage plugin discovery proof"],
+  "logo": "assets/logo.svg"
+}
