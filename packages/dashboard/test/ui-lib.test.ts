@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { Run, StoredInvocation } from "@tracecage/core";
 import { statusBadge } from "../src/ui/lib/badges.js";
+import { buildComparisonMatrix } from "../src/ui/lib/compare.js";
 import { splitUnifiedDiff } from "../src/ui/lib/diff.js";
 import { applySseEvent, emptyUiState, latencyBarWidth } from "../src/ui/lib/state.js";
 
@@ -142,5 +143,98 @@ describe("latencyBarWidth", () => {
     expect(latencyBarWidth(1, 100)).toBe(2); // min 2% so it stays visible
     expect(latencyBarWidth(0, 0)).toBe(0);
     expect(latencyBarWidth(200, 100)).toBe(100); // clamped
+  });
+});
+
+describe("buildComparisonMatrix", () => {
+  const entry = (over: {
+    agent: string;
+    status?: "success" | "error" | "no_mcp_called" | "running";
+    errorClass?: string | null;
+    calls?: number;
+    tools?: string[];
+    avg?: number | null;
+    p95?: number | null;
+    exit?: number | null;
+    diff?: { filesAdded: number; filesModified: number; filesDeleted: number } | null;
+  }) => ({
+    run: {
+      id: `r-${over.agent}`,
+      batchId: "b",
+      agent: over.agent,
+      agentVersion: null,
+      scenarioName: "s",
+      prompt: "p",
+      status: over.status ?? "success",
+      errorClass: (over.errorClass ?? null) as never,
+      errorMessage: null,
+      startedAt: 1000,
+      finishedAt: 2000,
+      updatedAt: 2000,
+      exitCode: over.exit === undefined ? 0 : over.exit,
+      workspaceSrc: "/w",
+    },
+    summary: {
+      invocationCount: over.calls ?? 0,
+      errorCount: 0,
+      toolsInvoked: over.tools ?? [],
+      avgLatencyMs: over.avg ?? null,
+      p95LatencyMs: over.p95 ?? null,
+      durationMs: 1000,
+    },
+    diff: over.diff ?? null,
+  });
+
+  test("produces one cell per agent per row with status badges and metrics", () => {
+    const entries = [
+      entry({
+        agent: "claude",
+        calls: 2,
+        tools: ["echo"],
+        avg: 10,
+        p95: 15,
+        diff: { filesAdded: 1, filesModified: 0, filesDeleted: 0 },
+      }),
+      entry({
+        agent: "codex",
+        status: "error",
+        errorClass: "tool",
+        calls: 1,
+        tools: ["fail_tool"],
+        avg: 50,
+        p95: 50,
+        exit: 1,
+      }),
+      entry({ agent: "opencode", status: "no_mcp_called" }),
+    ];
+    const rows = buildComparisonMatrix(entries);
+    const labels = rows.map((r) => r.label);
+    expect(labels).toEqual([
+      "Status",
+      "MCP calls",
+      "Tools",
+      "Avg latency",
+      "P95 latency",
+      "Duration",
+      "Diff",
+      "Exit code",
+    ]);
+    for (const row of rows) expect(row.cells).toHaveLength(3);
+    const status = rows[0]!;
+    expect(status.cells.map((c) => c.text)).toEqual(["Success", "Error · tool", "No MCP Called"]);
+    expect(status.cells[1]!.badge).toBe("error");
+    expect(rows[1]!.cells.map((c) => c.text)).toEqual(["2", "1", "0"]);
+    expect(rows[6]!.cells.map((c) => c.text)).toEqual(["+1 ~0 -0", "—", "—"]);
+    expect(rows[7]!.cells.map((c) => c.text)).toEqual(["0", "1", "0"]);
+  });
+
+  test("highlights best and worst latency", () => {
+    const rows = buildComparisonMatrix([
+      entry({ agent: "a", avg: 10, p95: 10 }),
+      entry({ agent: "b", avg: 30, p95: 30 }),
+      entry({ agent: "c", avg: 20, p95: 20 }),
+    ]);
+    const avg = rows.find((r) => r.label === "Avg latency")!;
+    expect(avg.cells.map((c) => c.tone)).toEqual(["best", "worst", undefined]);
   });
 });

@@ -31,9 +31,16 @@ export function useLiveEvents(): { state: UiState; connection: ConnectionState }
   return { state, connection };
 }
 
-export type Route = { name: "runs" } | { name: "run"; id: string };
+export type Route =
+  | { name: "runs" }
+  | { name: "run"; id: string }
+  | { name: "batches" }
+  | { name: "batch"; id: string };
 
 export function parseHash(hash: string): Route {
+  const b = /^#\/batches\/([^/]+)/.exec(hash);
+  if (b?.[1]) return { name: "batch", id: decodeURIComponent(b[1]) };
+  if (hash.startsWith("#/batches")) return { name: "batches" };
   const m = /^#\/runs\/([^/]+)/.exec(hash);
   if (m?.[1]) return { name: "run", id: decodeURIComponent(m[1]) };
   return { name: "runs" };

@@ -1,5 +1,7 @@
 import type { StoredRunStatus } from "@tracecage/core";
 import type {
+  BatchResponse,
+  BatchesResponse,
   DiffResponse,
   InvocationsResponse,
   RunDetailResponse,
@@ -33,4 +35,6 @@ export const api = {
   listInvocations: (id: string) => get<InvocationsResponse>(`/api/runs/${id}/invocations`),
   listEvents: (id: string) => get<RunEventsResponse>(`/api/runs/${id}/events`),
   getDiff: (id: string) => get<DiffResponse>(`/api/runs/${id}/diff`),
+  listBatches: () => get<BatchesResponse>("/api/batches"),
+  getBatch: (id: string) => get<BatchResponse>(`/api/batches/${encodeURIComponent(id)}`),
 };

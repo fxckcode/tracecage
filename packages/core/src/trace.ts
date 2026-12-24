@@ -8,6 +8,8 @@ export type ErrorClass = "transport" | "json_rpc" | "tool";
 
 export interface RunRecord {
   id: string;
+  /** Groups runs launched together by `tracecage run --agents a,b` (issue #12). */
+  batchId?: string;
   agent: string;
   scenarioName: string;
   prompt: string;
@@ -16,6 +18,8 @@ export interface RunRecord {
   finishedAt?: string;
   exitCode?: number;
   workspaceSrc: string;
+  /** Reason recorded when status is "error" (e.g. a failed batch member). */
+  errorMessage?: string;
 }
 
 export interface McpInvocation {

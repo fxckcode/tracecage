@@ -1,0 +1,80 @@
+import type { BatchEntry } from "../../shared/api-types.js";
+import { statusBadge } from "./badges.js";
+import { formatDuration, formatMs } from "./state.js";
+
+export interface ComparisonCell {
+  text: string;
+  /** Subtle highlight for the best / worst value in a metric row. */
+  tone?: "best" | "worst";
+  /** Badge tone for the status row. */
+  badge?: string;
+}
+
+export interface ComparisonRow {
+  label: string;
+  cells: ComparisonCell[];
+}
+
+function extremes(values: (number | null)[]): { best: number[]; worst: number[] } {
+  const nums = values.filter((v): v is number => v !== null);
+  if (nums.length < 2) return { best: [], worst: [] };
+  const min = Math.min(...nums);
+  const max = Math.max(...nums);
+  return {
+    best: values.flatMap((v, i) => (v === min ? [i] : [])),
+    worst: min === max ? [] : values.flatMap((v, i) => (v === max ? [i] : [])),
+  };
+}
+
+function metricRow(label: string, values: (number | null)[]): ComparisonRow {
+  const { best, worst } = extremes(values);
+  return {
+    label,
+    cells: values.map((v, i) => ({
+      text: formatMs(v),
+      tone: best.includes(i) ? "best" : worst.includes(i) ? "worst" : undefined,
+    })),
+  };
+}
+
+/** Builds the comparison matrix rows for a batch (one column per agent). */
+export function buildComparisonMatrix(entries: BatchEntry[]): ComparisonRow[] {
+  const diffText = (d: BatchEntry["diff"]) =>
+    d ? `+${d.filesAdded} ~${d.filesModified} -${d.filesDeleted}` : "—";
+  return [
+    {
+      label: "Status",
+      cells: entries.map((e) => {
+        const badge = statusBadge(e.run);
+        return { text: badge.label, badge: badge.tone };
+      }),
+    },
+    {
+      label: "MCP calls",
+      cells: entries.map((e) => ({ text: String(e.summary.invocationCount) })),
+    },
+    {
+      label: "Tools",
+      cells: entries.map((e) => ({ text: e.summary.toolsInvoked.join(", ") || "—" })),
+    },
+    metricRow(
+      "Avg latency",
+      entries.map((e) => e.summary.avgLatencyMs),
+    ),
+    metricRow(
+      "P95 latency",
+      entries.map((e) => e.summary.p95LatencyMs),
+    ),
+    {
+      label: "Duration",
+      cells: entries.map((e) => ({
+        text: formatDuration(e.run.startedAt, e.run.finishedAt),
+      })),
+    },
+    { label: "Diff", cells: entries.map((e) => ({ text: diffText(e.diff) })) },
+    {
+      label: "Exit code",
+      cells: entries.map((e) => ({ text: e.run.exitCode === null ? "—" : String(e.run.exitCode) })),
+    },
+  ];
+}

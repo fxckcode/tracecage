@@ -39,6 +39,7 @@ export class SqliteTraceSink implements TraceSink {
     if (!existing) {
       this.store.createRun({
         id: run.id,
+        batchId: run.batchId,
         agent: run.agent,
         scenarioName: run.scenarioName,
         prompt: run.prompt,
@@ -54,7 +55,9 @@ export class SqliteTraceSink implements TraceSink {
         exitCode: run.exitCode,
         errorClass: run.status === "error" ? "container" : undefined,
         errorMessage:
-          run.status === "error" ? `run exited ${run.exitCode ?? "unknown"}` : undefined,
+          run.status === "error"
+            ? (run.errorMessage ?? `run exited ${run.exitCode ?? "unknown"}`)
+            : undefined,
         finishedAt: run.finishedAt ? Date.parse(run.finishedAt) || undefined : undefined,
       });
     }

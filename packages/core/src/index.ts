@@ -11,8 +11,10 @@ export {
   traceCageConfigSchema,
 } from "./config.js";
 export type { AdapterContext, AgentAdapter, GatewayEndpoint, GeneratedFile } from "./adapter.js";
+export { type BundleMount, resolveBundleMounts } from "./bundle.js";
 export {
   type AddEventInput,
+  type BatchInfo,
   type ChangeCursor,
   type Changes,
   type CreateRunInput,

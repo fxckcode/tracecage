@@ -217,3 +217,32 @@ describe("SSE /api/events", () => {
     server.stop();
   }, 15000);
 });
+
+describe("batches API", () => {
+  test("GET /api/batches and /api/batches/:id return grouped runs with summaries", async () => {
+    const store = makeStore();
+    const a = store.createRun({ ...RUN, batchId: "b-1", agent: "claude" });
+    const b = store.createRun({ ...RUN, batchId: "b-1", agent: "codex" });
+    store.finishRun(a.id, { status: "success", exitCode: 0 });
+    store.finishRun(b.id, { status: "error", exitCode: 1, errorClass: "container" });
+    store.saveDiff(a.id, { files: [{ path: "x", status: "added" }], patch: "p" });
+    seeded(store); // unbatched run must not appear
+    const app = makeApp(store);
+
+    const list = await (await app.request("/api/batches")).json();
+    expect(list.batches).toHaveLength(1);
+    expect(list.batches[0].agents.sort()).toEqual(["claude", "codex"]);
+    expect(list.batches[0].statusCounts.error).toBe(1);
+
+    const detail = await (await app.request("/api/batches/b-1")).json();
+    expect(detail.scenarioName).toBe("echo-smoke");
+    expect(detail.entries).toHaveLength(2);
+    const claude = detail.entries.find((e: { run: { agent: string } }) => e.run.agent === "claude");
+    expect(claude.diff.filesAdded).toBe(1);
+    const codex = detail.entries.find((e: { run: { agent: string } }) => e.run.agent === "codex");
+    expect(codex.diff).toBeNull();
+
+    const missing = await app.request("/api/batches/nope");
+    expect(missing.status).toBe(404);
+  });
+});

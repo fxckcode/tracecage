@@ -67,6 +67,36 @@ export function createApp({ store, hub, staticDir }: CreateAppOptions): Hono {
     });
   });
 
+  api.get("/batches", (c) => {
+    const limit = c.req.query("limit");
+    return c.json({
+      batches: store.listBatches(limit === undefined ? {} : { limit: Number(limit) }),
+    });
+  });
+
+  api.get("/batches/:id", (c) => {
+    const runs = store.getBatch(c.req.param("id"));
+    if (!runs.length) return c.json({ error: "batch not found" }, 404);
+    return c.json({
+      batchId: c.req.param("id"),
+      scenarioName: runs[0]?.scenarioName,
+      entries: runs.map((run) => {
+        const diff = store.getDiff(run.id);
+        return {
+          run,
+          summary: store.getRunSummary(run.id),
+          diff: diff
+            ? {
+                filesAdded: diff.filesAdded,
+                filesModified: diff.filesModified,
+                filesDeleted: diff.filesDeleted,
+              }
+            : null,
+        };
+      }),
+    });
+  });
+
   api.get("/runs/:id/diff", (c) => {
     const run = store.getRun(c.req.param("id"));
     if (!run) return c.json({ error: "run not found" }, 404);
