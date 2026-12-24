@@ -1,4 +1,4 @@
-import { mkdtempSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -63,6 +63,11 @@ export function planGateway(
  */
 export async function buildGatewayBundle(): Promise<string> {
   const bundle = join(mkdtempSync(join(tmpdir(), "tracecage-gateway-")), "gateway.mjs");
+  const prebuilt = join(import.meta.dir, "gateway.mjs");
+  if (existsSync(prebuilt)) {
+    copyFileSync(prebuilt, bundle);
+    return bundle;
+  }
   const entry = join(import.meta.dir, "main.ts");
   const child = Bun.spawn(
     [process.execPath, "build", entry, "--target=node", `--outfile=${bundle}`],

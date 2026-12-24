@@ -3,6 +3,7 @@ import { dirname, resolve } from "node:path";
 import { AGENT_IDS, type AgentId, ConfigError, adapterFor, loadConfig } from "@tracecage/core";
 import { startDashboardServer } from "@tracecage/dashboard";
 import { Command } from "commander";
+import pkg from "../package.json" with { type: "json" };
 import { printComparison, runBatch } from "./batch.js";
 import { authAgent, runAgent } from "./runner.js";
 import { SAMPLE_CONFIG } from "./sample-config.js";
@@ -15,7 +16,7 @@ export function createProgram(): Command {
   program
     .name("tracecage")
     .description("Local Docker QA lab for testing MCPs, skills, and plugins across CLI agents")
-    .version("0.0.0");
+    .version(pkg.version);
 
   program
     .command("init")
