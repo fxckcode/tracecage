@@ -1,12 +1,12 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import type { RunStatus, TraceStore } from "@tracecage/core";
+import type { StoredRunStatus, TraceStore } from "@tracecage/core";
 import { Hono } from "hono";
 import { serveStatic } from "hono/bun";
 import { streamSSE } from "hono/streaming";
 import type { EventHub } from "./event-hub.js";
 
-const RUN_STATUSES = new Set<RunStatus>(["running", "success", "error", "no_mcp_called"]);
+const RUN_STATUSES = new Set<StoredRunStatus>(["running", "success", "error", "no_mcp_called"]);
 
 const PLACEHOLDER_HTML = `<!doctype html>
 <html><head><meta charset="utf-8"><title>TraceCage</title></head>
@@ -30,13 +30,13 @@ export function createApp({ store, hub, staticDir }: CreateAppOptions): Hono {
   api.get("/runs", (c) => {
     const q = c.req.query();
     const status = q.status;
-    if (status !== undefined && !RUN_STATUSES.has(status as RunStatus)) {
+    if (status !== undefined && !RUN_STATUSES.has(status as StoredRunStatus)) {
       return c.json({ error: `invalid status "${status}"` }, 400);
     }
     const runs = store
       .listRuns({
         agent: q.agent,
-        status: status as RunStatus | undefined,
+        status: status as StoredRunStatus | undefined,
         scenario: q.scenario,
         batchId: q.batch,
         limit: q.limit === undefined ? undefined : Number(q.limit),

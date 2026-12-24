@@ -21,7 +21,7 @@ export {
   type FinishRunInput,
   type InvocationErrorClass,
   type ListRunsOptions,
-  type McpInvocation,
+  type McpInvocation as StoredInvocation,
   type McpTransport,
   type OpenTraceStoreOptions,
   type RecordInvocationInput,
@@ -30,10 +30,20 @@ export {
   type Run,
   type RunErrorClass,
   type RunEvent,
-  type RunStatus,
+  type RunStatus as StoredRunStatus,
   type RunSummary,
   TraceStore,
-  type WorkspaceDiff,
+  type WorkspaceDiff as StoredWorkspaceDiff,
   openTraceStore,
   resolveTraceCageHome,
 } from "./storage/index.js";
+export * from "./sandbox/index.js";
+export {
+  type ErrorClass,
+  type McpInvocation,
+  type RunRecord,
+  type RunStatus,
+  type TraceSink,
+  FileTraceSink,
+  traceHome,
+} from "./trace.js";

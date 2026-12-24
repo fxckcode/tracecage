@@ -1,4 +1,4 @@
-import type { RunStatus } from "@tracecage/core";
+import type { StoredRunStatus } from "@tracecage/core";
 import type {
   DiffResponse,
   InvocationsResponse,
@@ -18,7 +18,7 @@ async function get<T>(path: string): Promise<T> {
 
 export interface RunFilters {
   agent?: string;
-  status?: RunStatus | "";
+  status?: StoredRunStatus | "";
 }
 
 export const api = {
