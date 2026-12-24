@@ -1,5 +1,6 @@
 {
   "name": "tracecage",
+  "version": "0.0.0",
   "private": true,
   "workspaces": ["packages/*"],
   "scripts": {
@@ -7,7 +8,7 @@
     "lint": "biome check .",
     "format": "biome format --write .",
     "test": "bun test",
-    "build": "bun run --filter @tracecage/dashboard build",
+    "build": "bun run --filter @tracecage/dashboard build && bun run --filter tracecage build",
     "tracecage": "bun packages/cli/src/index.ts"
   },
   "devDependencies": {

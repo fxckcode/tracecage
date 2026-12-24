@@ -5,6 +5,12 @@
       "@tracecage/*": ["./packages/*/src"]
     }
   },
-  "include": ["packages/*/src", "packages/*/test", "packages/*/tests"],
+  "include": [
+    "packages/*/src",
+    "packages/*/test",
+    "packages/*/tests",
+    "packages/cli/scripts",
+    "test"
+  ],
   "exclude": ["packages/dashboard/src/ui", "packages/dashboard/test/*.tsx"]
 }

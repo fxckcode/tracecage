@@ -28,7 +28,9 @@ import {
 } from "@tracecage/core";
 import { EVENTS_FILE, GATEWAY_BUNDLE, buildGatewayBundle, planGateway } from "@tracecage/gateway";
 
-const DOCKER_DIR = resolve(import.meta.dir, "../../../docker");
+const BUNDLED_DOCKER_DIR = resolve(import.meta.dir, "docker");
+const REPO_DOCKER_DIR = resolve(import.meta.dir, "../../../docker");
+const DOCKER_DIR = existsSync(BUNDLED_DOCKER_DIR) ? BUNDLED_DOCKER_DIR : REPO_DOCKER_DIR;
 
 export interface BuildImageOptions {
   /** Override the tag for the built agent image (defaults to `adapter.image`). */

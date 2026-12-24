@@ -10,6 +10,7 @@ Install [Bun](https://bun.sh/) and Docker, clone the repository, and run from it
 bun install
 bun run typecheck
 bun run lint
+bun run build
 bun test
 ```
 

@@ -17,6 +17,7 @@ import {
 } from "@tracecage/core";
 import { startDashboardServer } from "@tracecage/dashboard";
 import { Command } from "commander";
+import pkg from "../package.json" with { type: "json" };
 import { printComparison, runBatch } from "./batch.js";
 import { readRunDiff } from "./diff-command.js";
 import { authAgent, runAgent } from "./runner.js";
@@ -80,7 +81,7 @@ export function createProgram(programOptions: CreateProgramOptions = {}): Comman
   program
     .name("tracecage")
     .description("Local Docker QA lab for testing MCPs, skills, and plugins across CLI agents")
-    .version("0.0.0");
+    .version(pkg.version);
 
   program
     .command("init")

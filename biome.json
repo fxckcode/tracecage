@@ -21,6 +21,6 @@
     "lineWidth": 100
   },
   "files": {
-    "ignore": ["packages/dashboard/dist"]
+    "ignore": ["packages/dashboard/dist", "packages/cli/dist"]
   }
 }
