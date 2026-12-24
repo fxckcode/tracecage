@@ -22,8 +22,9 @@ login. This page states what the sandbox protects and what it does not.
 - **Trace integrity.** Traces are written from inside the sandbox; a hostile process running as
   the same user can forge or delete them.
 - **Container escapes.** Containers share the host (or Docker VM) kernel. See below.
-- **Unredacted surfaces.** Redaction covers MCP arguments, responses, errors and the stored
-  prompt. It does **not** cover the workspace diff or the agent's console output.
+- **Unredacted surfaces.** Redaction covers MCP arguments, responses, errors, the stored
+  prompt and the agent output saved to the database. It does **not** cover the workspace diff or
+  what is echoed live to your terminal.
 
 ## Network egress
 

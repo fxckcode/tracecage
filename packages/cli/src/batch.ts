@@ -39,11 +39,24 @@ export async function runBatch(
   const runOne = async (index: number) => {
     const agent = agentIds[index] as AgentId;
     const adapter = adapterFor(agent);
+    let recorded: RunRecord | undefined;
     try {
-      const outcome = await runAgent(config, adapter, { ...options, batchId, sink });
+      const outcome = await runAgent(config, adapter, {
+        ...options,
+        batchId,
+        sink,
+        onRun: (run) => {
+          recorded = run;
+        },
+      });
       members[index] = { agent, run: outcome.run, outcome };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      // The runner already persisted its own record; saving another would duplicate the agent.
+      if (recorded) {
+        members[index] = { agent, run: recorded, error: message };
+        return;
+      }
       const run: RunRecord = {
         id: `${agent}-${Date.now().toString(36)}-${randomUUID().slice(0, 6)}`,
         batchId,

@@ -194,3 +194,35 @@ describe("runBatch", () => {
     expect(store.getBatch(result.batchId)).toHaveLength(2);
   }, 60_000);
 });
+
+describe("runBatch with a failing sandbox", () => {
+  test("records one run per agent, carrying the failure reason", async () => {
+    const { config, configDir } = sandboxFailureScenario();
+    const store = tempStore();
+    const fake = fakeDocker().docker;
+    const docker: Docker = async (args, options) =>
+      args[0] === "start" && args[1] === "-a" && args[2]?.startsWith("tracecage-run-codex")
+        ? Promise.reject(new Error("sandbox exploded"))
+        : fake(args, options);
+    const result = await runBatch(config, ["claude", "codex"], {
+      configDir,
+      docker,
+      sink: new SqliteTraceSink(store),
+    });
+    const runs = store.listRuns({ batchId: result.batchId });
+    expect(runs.map((r) => r.agent).sort()).toEqual(["claude", "codex"]);
+    const failed = runs.find((r) => r.agent === "codex");
+    expect(failed?.errorMessage).toBe("sandbox exploded");
+    expect(result.members[1]?.run.id).toBe(failed?.id as string);
+  }, 60_000);
+});
+
+function sandboxFailureScenario() {
+  const workspace = tempdir("tracecage-batch-fail-");
+  const path = join(workspace, "tracecage.yaml");
+  writeFileSync(
+    path,
+    `version: 1\nname: qa\nagents: [claude, codex]\nworkspace: ${workspace.replaceAll("\\", "/")}\nprompt: p\n`,
+  );
+  return { config: loadConfig(path), configDir: workspace };
+}
