@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -30,6 +30,10 @@ function artifactDir(home: string, runId: string, name = "run.json"): string {
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, name), `${name}\n`);
   return dir;
+}
+
+function directoryLink(target: string, path: string): void {
+  symlinkSync(target, path, process.platform === "win32" ? "junction" : "dir");
 }
 
 afterEach(() => {
@@ -94,6 +98,24 @@ describe("traceRunArtifactDir", () => {
     const home = tempDir();
     expect(traceRunArtifactDir(home, "run-one")).toBe(join(home, "runs", "run-one"));
     for (const runId of ["", ".", "..", "../outside", "nested/run", "nested\\run", "bad\0id"]) {
+      expect(() => traceRunArtifactDir(home, runId)).toThrow(/unsafe run id/);
+    }
+  });
+
+  test("rejects ids that Windows normalization or control characters can reinterpret", () => {
+    const home = tempDir();
+    for (const runId of [
+      "bad:id",
+      "bad\tid",
+      "bad\nid",
+      "bad\rid",
+      "bad\u001fid",
+      "bad\u007fid",
+      "bad\u0085id",
+      "trailing ",
+      "trailing.",
+      "trailing..",
+    ]) {
       expect(() => traceRunArtifactDir(home, runId)).toThrow(/unsafe run id/);
     }
   });
@@ -243,6 +265,154 @@ describe("removeTrace", () => {
     }
     expect(store.getRun(run.id)).not.toBeNull();
     expect(existsSync(join(workspace, "source.txt"))).toBe(true);
+  });
+
+  test("refuses a runs directory redirected outside the configured home", () => {
+    const home = tempDir();
+    const outside = tempDir();
+    const outsideRuns = join(outside, "runs-target");
+    const outsideArtifact = join(outsideRuns, "run-one");
+    mkdirSync(outsideArtifact, { recursive: true });
+    writeFileSync(join(outsideArtifact, "run.json"), "outside\n");
+    directoryLink(outsideRuns, join(home, "runs"));
+    const store = open(home);
+    const run = finishedRun(store, { id: "run-one", agent: "claude" });
+
+    try {
+      removeTrace({ store, home, runId: run.id });
+      expect.unreachable("redirected runs root should be refused");
+    } catch (error) {
+      expect(error).toBeInstanceOf(TraceRemovalError);
+      expect((error as TraceRemovalError).code).toBe("unsafe_id");
+    }
+    expect(store.getRun(run.id)).not.toBeNull();
+    expect(existsSync(join(outsideArtifact, "run.json"))).toBe(true);
+  });
+
+  test("allows a runs directory redirected inside the configured home", () => {
+    const home = tempDir();
+    const insideRuns = join(home, "artifact-store");
+    const insideArtifact = join(insideRuns, "run-one");
+    mkdirSync(insideArtifact, { recursive: true });
+    writeFileSync(join(insideArtifact, "run.json"), "inside\n");
+    directoryLink(insideRuns, join(home, "runs"));
+    const store = open(home);
+    const workspace = tempDir();
+    const run = finishedRun(store, { id: "run-one", agent: "claude", workspaceSrc: workspace });
+
+    const result = removeTrace({ store, home, runId: run.id });
+
+    expect(result.failures).toEqual([]);
+    expect(store.getRun(run.id)).toBeNull();
+    expect(existsSync(insideArtifact)).toBe(false);
+  });
+
+  test("refuses a canonical workspace inside artifacts when the configured home is linked", () => {
+    const root = tempDir();
+    const realHome = join(root, "real-home");
+    const linkedHome = join(root, "linked-home");
+    mkdirSync(realHome);
+    directoryLink(realHome, linkedHome);
+    const artifact = join(realHome, "runs", "run-one");
+    const workspace = join(artifact, "source-workspace");
+    mkdirSync(workspace, { recursive: true });
+    writeFileSync(join(workspace, "source.txt"), "source");
+    const store = open(linkedHome);
+    const run = finishedRun(store, { id: "run-one", agent: "claude", workspaceSrc: workspace });
+
+    try {
+      removeTrace({ store, home: linkedHome, runId: run.id });
+      expect.unreachable("canonical workspace overlap should be refused");
+    } catch (error) {
+      expect(error).toBeInstanceOf(TraceRemovalError);
+      expect((error as TraceRemovalError).code).toBe("unsafe_workspace");
+    }
+    expect(store.getRun(run.id)).not.toBeNull();
+    expect(existsSync(join(workspace, "source.txt"))).toBe(true);
+  });
+
+  test("refuses a linked workspace whose target is inside the artifact directory", () => {
+    const home = tempDir();
+    const linkRoot = tempDir();
+    const artifact = join(home, "runs", "run-one");
+    const workspaceTarget = join(artifact, "source-workspace");
+    mkdirSync(workspaceTarget, { recursive: true });
+    writeFileSync(join(workspaceTarget, "source.txt"), "source");
+    const workspaceLink = join(linkRoot, "workspace-link");
+    directoryLink(workspaceTarget, workspaceLink);
+    const store = open(home);
+    const run = finishedRun(store, {
+      id: "run-one",
+      agent: "claude",
+      workspaceSrc: workspaceLink,
+    });
+
+    try {
+      removeTrace({ store, home, runId: run.id });
+      expect.unreachable("linked workspace overlap should be refused");
+    } catch (error) {
+      expect(error).toBeInstanceOf(TraceRemovalError);
+      expect((error as TraceRemovalError).code).toBe("unsafe_workspace");
+    }
+    expect(store.getRun(run.id)).not.toBeNull();
+    expect(existsSync(join(workspaceTarget, "source.txt"))).toBe(true);
+  });
+
+  test("removes only the link when the artifact root is a directory link", () => {
+    const home = tempDir();
+    const targetRoot = tempDir();
+    const target = join(targetRoot, "artifact-target");
+    mkdirSync(target);
+    writeFileSync(join(target, "run.json"), "outside\n");
+    mkdirSync(join(home, "runs"), { recursive: true });
+    const artifactLink = join(home, "runs", "run-one");
+    directoryLink(target, artifactLink);
+    const store = open(home);
+    const workspace = tempDir();
+    const run = finishedRun(store, { id: "run-one", agent: "claude", workspaceSrc: workspace });
+
+    const result = removeTrace({ store, home, runId: run.id });
+
+    expect(result.failures).toEqual([]);
+    expect(existsSync(artifactLink)).toBe(false);
+    expect(existsSync(join(target, "run.json"))).toBe(true);
+    expect(store.getRun(run.id)).toBeNull();
+  });
+
+  test("does not follow a directory link nested inside the artifact directory", () => {
+    const home = tempDir();
+    const targetRoot = tempDir();
+    const target = join(targetRoot, "nested-target");
+    mkdirSync(target);
+    writeFileSync(join(target, "keep.txt"), "keep\n");
+    const artifact = artifactDir(home, "run-one");
+    directoryLink(target, join(artifact, "nested-link"));
+    const store = open(home);
+    const workspace = tempDir();
+    const run = finishedRun(store, { id: "run-one", agent: "claude", workspaceSrc: workspace });
+
+    const result = removeTrace({ store, home, runId: run.id });
+
+    expect(result.failures).toEqual([]);
+    expect(existsSync(artifact)).toBe(false);
+    expect(existsSync(join(target, "keep.txt"))).toBe(true);
+    expect(store.getRun(run.id)).toBeNull();
+  });
+
+  test("removes a database row through a linked home when artifacts are missing", () => {
+    const root = tempDir();
+    const realHome = join(root, "real-home");
+    const linkedHome = join(root, "linked-home");
+    mkdirSync(realHome);
+    directoryLink(realHome, linkedHome);
+    const store = open(linkedHome);
+    const workspace = join(root, "missing-workspace");
+    const run = finishedRun(store, { id: "run-one", agent: "claude", workspaceSrc: workspace });
+
+    const result = removeTrace({ store, home: linkedHome, runId: run.id });
+
+    expect(result.failures).toEqual([]);
+    expect(store.getRun(run.id)).toBeNull();
   });
 
   test("refuses traversal ids without deleting inside or outside the configured home", () => {

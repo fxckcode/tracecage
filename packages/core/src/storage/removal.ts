@@ -1,5 +1,5 @@
-import { type Stats, lstatSync, rmSync, unlinkSync } from "node:fs";
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { type Stats, lstatSync, realpathSync, rmSync, unlinkSync } from "node:fs";
+import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { type TraceStore, resolveTraceCageHome } from "./index.js";
 
 export type TraceRemovalErrorCode = "not_found" | "active" | "unsafe_id" | "unsafe_workspace";
@@ -35,6 +35,9 @@ export interface RemoveTraceOptions {
   removeDirectory?: (path: string) => void;
 }
 
+const CONTROL_CHARACTER = /\p{Cc}/u;
+const TRAILING_SPACE_OR_DOT = /[. ]$/;
+
 function unsafeId(runId: string): TraceRemovalError {
   return new TraceRemovalError(
     "unsafe_id",
@@ -44,7 +47,8 @@ function unsafeId(runId: string): TraceRemovalError {
 
 /**
  * Resolves the only artifact path removal may touch. Run ids are database data, so path
- * separators, dot segments, NULs and any resolved path outside `<home>/runs` are refused.
+ * separators, dot segments, control characters, platform-normalized trailing characters and
+ * any resolved path outside `<home>/runs` are refused.
  */
 export function traceRunArtifactDir(home: string, runId: string): string {
   if (
@@ -53,7 +57,9 @@ export function traceRunArtifactDir(home: string, runId: string): string {
     runId === ".." ||
     runId.includes("/") ||
     runId.includes("\\") ||
-    runId.includes("\0")
+    runId.includes(":") ||
+    CONTROL_CHARACTER.test(runId) ||
+    TRAILING_SPACE_OR_DOT.test(runId)
   ) {
     throw unsafeId(runId);
   }
@@ -65,11 +71,31 @@ export function traceRunArtifactDir(home: string, runId: string): string {
     inside === ".." ||
     inside.startsWith(`..${sep}`) ||
     isAbsolute(inside) ||
-    artifactDir === runsRoot
+    artifactDir === runsRoot ||
+    basename(artifactDir) !== runId
+  ) {
+    throw unsafeId(runId);
+  }
+
+  let canonicalHome: string;
+  let canonicalRunsRoot: string;
+  try {
+    canonicalHome = canonicalPath(home);
+    canonicalRunsRoot = canonicalPath(runsRoot);
+  } catch {
+    throw unsafeId(runId);
+  }
+  if (
+    samePath(canonicalRunsRoot, canonicalHome) ||
+    !sameOrInside(canonicalHome, canonicalRunsRoot)
   ) {
     throw unsafeId(runId);
   }
   return artifactDir;
+}
+
+function samePath(left: string, right: string): boolean {
+  return relative(resolve(left), resolve(right)) === "";
 }
 
 /** True when `candidate` is `root` itself or lives below it. */
@@ -78,6 +104,24 @@ function sameOrInside(root: string, candidate: string): boolean {
   return (
     inside === "" || (inside !== ".." && !inside.startsWith(`..${sep}`) && !isAbsolute(inside))
   );
+}
+
+function canonicalPath(path: string): string {
+  const absolute = resolve(path);
+  const missing: string[] = [];
+  let candidate = absolute;
+  for (;;) {
+    try {
+      const canonical = realpathSync(candidate);
+      return missing.length === 0 ? canonical : resolve(canonical, ...missing);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      const parent = dirname(candidate);
+      if (parent === candidate) return absolute;
+      missing.unshift(basename(candidate));
+      candidate = parent;
+    }
+  }
 }
 
 function pathExists(path: string): boolean {
@@ -127,7 +171,18 @@ export function removeTrace(options: RemoveTraceOptions): TraceRemovalResult {
       `Refusing to remove active run ${options.runId}; wait for it to finish or stop it first`,
     );
   }
-  if (sameOrInside(artifactDir, run.workspaceSrc)) {
+  let canonicalArtifactDir: string;
+  let canonicalWorkspaceSrc: string;
+  try {
+    canonicalArtifactDir = canonicalPath(artifactDir);
+    canonicalWorkspaceSrc = canonicalPath(run.workspaceSrc);
+  } catch {
+    throw new TraceRemovalError(
+      "unsafe_workspace",
+      `Refusing to remove ${options.runId}: could not verify the source workspace location`,
+    );
+  }
+  if (sameOrInside(canonicalArtifactDir, canonicalWorkspaceSrc)) {
     throw new TraceRemovalError(
       "unsafe_workspace",
       `Refusing to remove ${options.runId}: its source workspace is inside the artifact directory`,
