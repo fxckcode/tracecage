@@ -48,3 +48,4 @@ export {
   traceHome,
 } from "./trace.js";
 export { type RedactionOptions, REDACTED, redact } from "./redact.js";
+export { ADAPTERS, adapterFor, claudeAdapter } from "./adapters/index.js";

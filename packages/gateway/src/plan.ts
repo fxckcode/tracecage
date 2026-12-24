@@ -54,18 +54,19 @@ export function planGateway(
   };
 }
 
-/** Bundles the in-container gateway into a single Node module and returns its host path. */
+/**
+ * Bundles the in-container gateway into a single Node module and returns its host path.
+ * Runs `bun build` in a child process: in-process `Bun.build` fails on Windows once the
+ * process has spawned many subprocesses, which a multi-agent run does.
+ */
 export async function buildGatewayBundle(): Promise<string> {
-  const outdir = mkdtempSync(join(tmpdir(), "tracecage-gateway-"));
-  const result = await Bun.build({
-    entrypoints: [join(import.meta.dir, "main.ts")],
-    target: "node",
-    outdir,
-    naming: "gateway.mjs",
-  });
-  const [bundle] = result.outputs;
-  if (!result.success || !bundle) {
-    throw new Error(`gateway build failed: ${result.logs.join("\n")}`);
-  }
-  return bundle.path;
+  const bundle = join(mkdtempSync(join(tmpdir(), "tracecage-gateway-")), "gateway.mjs");
+  const entry = join(import.meta.dir, "main.ts");
+  const child = Bun.spawn(
+    [process.execPath, "build", entry, "--target=node", `--outfile=${bundle}`],
+    { stdout: "pipe", stderr: "pipe" },
+  );
+  const [errors, exitCode] = await Promise.all([new Response(child.stderr).text(), child.exited]);
+  if (exitCode !== 0) throw new Error(`gateway build failed: ${errors}`);
+  return bundle;
 }

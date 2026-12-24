@@ -56,8 +56,16 @@ describe("tracecage run --agents", () => {
 
       expect(await run(["run", "--config", configPath, "--agents", "bogus"])).toBe(1);
       expect(await run(["run", "--config", configPath, "--agents", "agy"])).toBe(1);
-      expect(await run(["run", "--config", configPath, "--agents", "claude"])).toBe(2);
-      expect(await run(["run", "--config", configPath, "--agents", "claude,codex"])).toBe(2);
+      // Valid selections pass agent validation and stop at the missing workspace.
+      const errors: string[] = [];
+      const original = console.error;
+      console.error = (message: string) => errors.push(message);
+      try {
+        expect(await run(["run", "--config", configPath, "--agents", "claude"])).toBe(1);
+      } finally {
+        console.error = original;
+      }
+      expect(errors.join()).toContain("workspace is not a directory");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

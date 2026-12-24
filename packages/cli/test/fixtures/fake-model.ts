@@ -1,0 +1,60 @@
+/** Scripted model API: asks for each tool once, then finishes. */
+
+function sse(events: [string, unknown][]): Response {
+  const body = events.map(([event, data]) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  return new Response(body.join(""), { headers: { "content-type": "text/event-stream" } });
+}
+
+function serve(handle: (request: Request) => Promise<Response>) {
+  const server = Bun.serve({ port: 0, hostname: "0.0.0.0", idleTimeout: 60, fetch: handle });
+  return { url: `http://host.docker.internal:${server.port}`, stop: () => server.stop(true) };
+}
+
+export function anthropicModel(tools: string[]) {
+  return serve(async (request) => {
+    if (!new URL(request.url).pathname.endsWith("/v1/messages")) return Response.json({});
+    const body = (await request.json()) as {
+      tools?: { name: string }[];
+      messages: { content: unknown }[];
+    };
+    const done = JSON.stringify(body.messages).split('"type":"tool_result"').length - 1;
+    const offered = new Set((body.tools ?? []).map((t) => t.name));
+    const next = tools[done];
+    const use = next !== undefined && offered.has(next);
+    const block = use
+      ? { type: "tool_use", id: `toolu_${done}`, name: next, input: {} }
+      : { type: "text", text: "" };
+    const delta = use
+      ? { type: "input_json_delta", partial_json: JSON.stringify({ text: "hello" }) }
+      : { type: "text_delta", text: "done" };
+    return sse([
+      [
+        "message_start",
+        {
+          type: "message_start",
+          message: {
+            id: `msg_${done}`,
+            type: "message",
+            role: "assistant",
+            model: "test",
+            content: [],
+            stop_reason: null,
+            usage: { input_tokens: 1, output_tokens: 1 },
+          },
+        },
+      ],
+      ["content_block_start", { type: "content_block_start", index: 0, content_block: block }],
+      ["content_block_delta", { type: "content_block_delta", index: 0, delta }],
+      ["content_block_stop", { type: "content_block_stop", index: 0 }],
+      [
+        "message_delta",
+        {
+          type: "message_delta",
+          delta: { stop_reason: use ? "tool_use" : "end_turn" },
+          usage: { output_tokens: 1 },
+        },
+      ],
+      ["message_stop", { type: "message_stop" }],
+    ]);
+  });
+}
