@@ -220,12 +220,12 @@ describe("buildComparisonMatrix", () => {
       "Exit code",
     ]);
     for (const row of rows) expect(row.cells).toHaveLength(3);
-    const status = rows[0]!;
-    expect(status.cells.map((c) => c.text)).toEqual(["Success", "Error · tool", "No MCP Called"]);
-    expect(status.cells[1]!.badge).toBe("error");
-    expect(rows[1]!.cells.map((c) => c.text)).toEqual(["2", "1", "0"]);
-    expect(rows[6]!.cells.map((c) => c.text)).toEqual(["+1 ~0 -0", "—", "—"]);
-    expect(rows[7]!.cells.map((c) => c.text)).toEqual(["0", "1", "0"]);
+    const status = rows[0];
+    expect(status?.cells.map((c) => c.text)).toEqual(["Success", "Error · tool", "No MCP Called"]);
+    expect(status?.cells[1]?.badge).toBe("error");
+    expect(rows[1]?.cells.map((c) => c.text)).toEqual(["2", "1", "0"]);
+    expect(rows[6]?.cells.map((c) => c.text)).toEqual(["+1 ~0 -0", "—", "—"]);
+    expect(rows[7]?.cells.map((c) => c.text)).toEqual(["0", "1", "0"]);
   });
 
   test("highlights best and worst latency", () => {
@@ -234,7 +234,7 @@ describe("buildComparisonMatrix", () => {
       entry({ agent: "b", avg: 30, p95: 30 }),
       entry({ agent: "c", avg: 20, p95: 20 }),
     ]);
-    const avg = rows.find((r) => r.label === "Avg latency")!;
-    expect(avg.cells.map((c) => c.tone)).toEqual(["best", "worst", undefined]);
+    const avg = rows.find((r) => r.label === "Avg latency");
+    expect(avg?.cells.map((c) => c.tone)).toEqual(["best", "worst", undefined]);
   });
 });

@@ -72,7 +72,8 @@ describe("resolveBundleMounts", () => {
 
   test("fails when a bundle path is missing or the agent lacks a mount path", () => {
     const { config, dir } = configWith();
-    config.skills[0]!.path = "./gone";
+    const skill = config.skills[0];
+    if (skill) skill.path = "./gone";
     expect(() => resolveBundleMounts(config, claudeAdapter, dir)).toThrow("path not found");
 
     const bare = { ...claudeAdapter, skillsMountPath: undefined } as AgentAdapter;
@@ -104,11 +105,11 @@ describe("batch storage", () => {
 
     const batches = store.listBatches();
     expect(batches).toHaveLength(1);
-    const batch = batches[0]!;
-    expect(batch.batchId).toBe("b1");
-    expect(batch.agents.sort()).toEqual(["claude", "codex"]);
-    expect(batch.runCount).toBe(2);
-    expect(batch.statusCounts).toEqual({ success: 1, error: 1, no_mcp_called: 0, running: 0 });
+    const batch = batches[0];
+    expect(batch?.batchId).toBe("b1");
+    expect(batch?.agents.sort()).toEqual(["claude", "codex"]);
+    expect(batch?.runCount).toBe(2);
+    expect(batch?.statusCounts).toEqual({ success: 1, error: 1, no_mcp_called: 0, running: 0 });
 
     expect(
       store
