@@ -38,6 +38,10 @@ export interface SandboxSpec {
   runtime?: string;
   /** Host directory that receives the contents of {@link OUTPUT_DIR}. */
   outputDir?: string;
+  /** Called after {@link outputDir} is refreshed while the command is still running. */
+  onPoll?: () => void;
+  /** How often {@link outputDir} is refreshed for {@link onPoll}. Defaults to 1 second. */
+  pollIntervalMs?: number;
   onOutput?: DockerOptions["onOutput"];
   /** Aborting stops the container and still tears everything down. */
   signal?: AbortSignal;
@@ -114,6 +118,43 @@ function stage(spec: SandboxSpec): string {
   return root;
 }
 
+/**
+ * Copies {@link OUTPUT_DIR} to the host while the container runs, so no bind mount is needed.
+ * Best effort: a failed copy is retried on the next tick and the caller still copies once
+ * more after the container stops.
+ */
+function followOutput(spec: SandboxSpec, container: string, docker: Docker) {
+  const { outputDir, onPoll } = spec;
+  if (!outputDir || !onPoll) return async () => {};
+  mkdirSync(outputDir, { recursive: true });
+  let stopped = false;
+  let wake = () => {};
+  const loop = (async () => {
+    while (!stopped) {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, spec.pollIntervalMs ?? 1000);
+        wake = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+      });
+      if (stopped) break;
+      try {
+        const copy = await docker(["cp", `${container}:${OUTPUT_DIR}/.`, outputDir]);
+        if (copy.exitCode === 0) onPoll();
+      } catch {
+        // The final copy reports persistent failures.
+      }
+    }
+  })();
+  /** Waits for a copy in progress, so it cannot race the final one. */
+  return async () => {
+    stopped = true;
+    wake();
+    await loop;
+  };
+}
+
 export async function runSandbox(
   spec: SandboxSpec,
   docker: Docker = dockerCli,
@@ -176,10 +217,13 @@ export async function runSandbox(
     }, spec.timeoutSeconds * 1000);
     spec.signal?.addEventListener("abort", stop, { once: true });
     let run: Awaited<ReturnType<Docker>>;
+    let unfollow = async () => {};
     try {
       spec.signal?.throwIfAborted();
+      unfollow = followOutput(spec, agent, docker);
       run = await docker(["start", "-a", agent], { onOutput: spec.onOutput });
     } finally {
+      await unfollow();
       clearTimeout(timer);
       spec.signal?.removeEventListener("abort", stop);
     }
