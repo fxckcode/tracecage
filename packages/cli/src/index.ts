@@ -50,7 +50,8 @@ export function createProgram(): Command {
     .description("Execute a scenario against one or more agents in Docker sandboxes")
     .option("--config <path>", "path to tracecage.yaml", "tracecage.yaml")
     .option("--agents <ids>", "comma-separated subset of agents to run")
-    .action(async (options: { config: string; agents?: string }) => {
+    .option("--unredacted", "DEBUG ONLY: store MCP arguments and responses without redaction")
+    .action(async (options: { config: string; agents?: string; unredacted?: boolean }) => {
       const abort = new AbortController();
       const interrupt = () => abort.abort();
       process.once("SIGINT", interrupt);
@@ -77,10 +78,17 @@ export function createProgram(): Command {
           throw new ConfigError(`workspace is not a directory: ${config.workspace}`);
         }
         const configDir = dirname(resolve(options.config));
+        if (options.unredacted) {
+          console.warn(
+            "WARNING: --unredacted stores credentials and payloads in plain text under " +
+              "TRACECAGE_HOME. Use test accounts only and delete the run afterwards.",
+          );
+        }
         for (const adapter of adapters) {
           const { run, invocations, diff, runDir } = await runAgent(config, adapter, {
             configDir,
             signal: abort.signal,
+            unredacted: options.unredacted,
             onOutput: (stream, chunk) => process[stream].write(chunk),
           });
           const calls = invocations.filter((i) => i.method === "tools/call").length;

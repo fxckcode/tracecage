@@ -1,0 +1,90 @@
+# Security model
+
+TraceCage runs untrusted MCP servers, skills and plugins next to an agent that holds a real
+login. This page states what the sandbox protects and what it does not.
+
+## Protected
+
+| Asset | Mechanism |
+| --- | --- |
+| Host files | The workspace is copied into a volume. No host path is ever bind-mounted. |
+| Host `$HOME`, keychain, `docker.sock` | Never mounted. Only named volumes are accepted. |
+| Host CLI sessions | Each agent logs in separately, inside its own auth volume. |
+| Privileges | Agent runs as `node`, all capabilities dropped, `no-new-privileges`. |
+
+## Not protected
+
+- **The agent's sandbox login.** Everything in the container runs as the same user, so a
+  malicious MCP server or plugin can read the agent's auth volume and the gateway
+  configuration, including configured HTTP headers and `env` values. Use test accounts.
+- **Remote side effects.** With `network.mode: open` (default) anything in the sandbox can call
+  any host.
+- **Trace integrity.** Traces are written from inside the sandbox; a hostile process running as
+  the same user can forge or delete them.
+- **Container escapes.** Containers share the host (or Docker VM) kernel. See below.
+- **Unredacted surfaces.** Redaction covers MCP arguments, responses, errors and the stored
+  prompt. It does **not** cover the workspace diff or the agent's console output.
+
+## Network egress
+
+```yaml
+network:
+  mode: allowlist          # open (default) | allowlist | none
+  allow:
+    - api.anthropic.com    # the agent's model API must be listed
+    - "*.example.com"      # subdomains only, ports 80 and 443
+    - localhost.test:8080  # explicit port
+```
+
+`allowlist` puts the agent on an internal Docker network whose only way out is a small HTTP
+proxy that checks host and port. Traffic that ignores `HTTP(S)_PROXY` has no route, so it fails
+closed. Refused destinations are printed as warnings. `none` removes networking altogether, so
+only fully offline scenarios work.
+
+Limits: the proxy filters by the requested host name and does not inspect TLS, and DNS lookups
+through Docker's resolver are not filtered, so DNS remains a possible exfiltration channel.
+
+## Redaction
+
+Common credential shapes and sensitive key names are always masked. Add your own:
+
+```yaml
+redaction:
+  keys: ["^customer_id$"]
+  patterns: ["ACME-[0-9]{6}"]
+```
+
+`tracecage run --unredacted` turns masking off for debugging and prints a warning.
+
+## Telemetry
+
+```yaml
+otel:
+  endpoint: http://localhost:4318   # OTLP/HTTP; /v1/traces is appended
+  headers:
+    Authorization: Basic <token>
+```
+
+One trace per run, with a span per `tools/call`. Arguments and responses are not exported.
+
+## MicroVM isolation (evaluation)
+
+A container is not a strong boundary against deliberately hostile code. Options considered:
+
+| Option | Isolation | Fit |
+| --- | --- | --- |
+| OCI runtime override (`runtime:`) | Whatever the runtime provides (Kata Containers: microVM; gVisor: user-space kernel) | Smallest change; Linux hosts with the runtime installed in Docker. |
+| [Docker Sandboxes](https://www.docker.com/products/docker-sandboxes) | microVM | Separate product and CLI; would need a second backend beside the Docker one. |
+| Firecracker directly | microVM | Linux + KVM only; TraceCage would own images, networking and volumes. |
+
+Prototype: the scenario key `runtime` is passed to `docker create --runtime`, so a registered
+microVM runtime can be tried without code changes:
+
+```yaml
+runtime: kata
+```
+
+This has **not** been validated against Kata or gVisor. It only applies to the agent container,
+and volume copy and network behaviour must be checked per runtime before relying on it.
+Recommendation: keep the Docker backend as the default and evaluate Kata on a Linux host before
+designing a second backend for Docker Sandboxes.

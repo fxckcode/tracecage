@@ -16,3 +16,4 @@ export {
   runAuth,
   runSandbox,
 } from "./sandbox.js";
+export { PROXY_ENV } from "./egress.js";

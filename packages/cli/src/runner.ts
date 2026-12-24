@@ -8,11 +8,14 @@ import {
   type DockerOptions,
   FileTraceSink,
   type McpInvocation,
+  PROXY_ENV,
   type RunRecord,
   type TraceCageConfig,
   WORKSPACE_DIR,
   type WorkspaceDiff,
   dockerCli,
+  exportOtlp,
+  redact,
   runAuth,
   runSandbox,
 } from "@tracecage/core";
@@ -54,6 +57,9 @@ export interface RunOptions {
   /** Extra container environment variables. */
   env?: Record<string, string>;
   authVolume?: string;
+  /** Store MCP payloads verbatim (debugging only). */
+  unredacted?: boolean;
+  onWarning?: (message: string) => void;
 }
 
 export interface RunOutcome {
@@ -67,7 +73,7 @@ export interface RunOutcome {
  * Reads the gateway's event log. A process killed mid-write leaves a partial line, which
  * must not discard the events recorded before it.
  */
-function readInvocations(path: string): McpInvocation[] {
+function readInvocations(path: string, warn: (message: string) => void): McpInvocation[] {
   if (!existsSync(path)) return [];
   const invocations: McpInvocation[] = [];
   let unreadable = 0;
@@ -79,7 +85,7 @@ function readInvocations(path: string): McpInvocation[] {
       unreadable++;
     }
   }
-  if (unreadable) console.warn(`warning: skipped ${unreadable} unreadable MCP event line(s)`);
+  if (unreadable) warn(`skipped ${unreadable} unreadable MCP event line(s)`);
   return invocations;
 }
 
@@ -90,7 +96,14 @@ export async function runAgent(
 ): Promise<RunOutcome> {
   const docker = options.docker ?? dockerCli;
   const sink = options.sink ?? new FileTraceSink();
-  const plan = planGateway(config.mcp_servers);
+  const redaction = { ...config.redaction, disabled: options.unredacted };
+  const warn = options.onWarning ?? ((message: string) => console.warn(`warning: ${message}`));
+  const { mode, allow } = config.network;
+  const plan = planGateway(
+    config.mcp_servers,
+    redaction,
+    mode === "allowlist" ? PROXY_ENV : undefined,
+  );
   const ctx = { config, gatewayEndpoints: plan.endpoints, workspaceDir: WORKSPACE_DIR };
 
   const extras = (kind: "skills" | "plugins", mountPath?: string) => {
@@ -118,7 +131,7 @@ export async function runAgent(
     id: `${adapter.id}-${Date.now().toString(36)}-${randomBytes(3).toString("hex")}`,
     agent: adapter.id,
     scenarioName: config.name,
-    prompt: config.prompt,
+    prompt: String(redact(config.prompt, redaction)),
     status: "running",
     startedAt: new Date().toISOString(),
     workspaceSrc: config.workspace,
@@ -129,7 +142,7 @@ export async function runAgent(
   let traced: McpInvocation[] | undefined;
   const persistInvocations = () => {
     if (traced) return traced;
-    traced = readInvocations(join(outputDir, EVENTS_FILE));
+    traced = readInvocations(join(outputDir, EVENTS_FILE), warn);
     for (const invocation of traced) sink.saveInvocation(run.id, invocation);
     return traced;
   };
@@ -143,6 +156,9 @@ export async function runAgent(
         command: plan.wrap(adapter.runCommand(config.prompt, ctx)),
         auth: { volume: options.authVolume ?? adapter.authVolume, path: adapter.authMountPath },
         env: options.env,
+        network: mode === "none" ? "none" : undefined,
+        allowedHosts: mode === "allowlist" ? allow : undefined,
+        runtime: config.runtime,
         files: [...adapter.configFiles(ctx), ...plan.files],
         copies: [{ from: bundle, to: GATEWAY_BUNDLE }, ...copies],
         cleanPaths: adapter.cleanPaths,
@@ -165,13 +181,19 @@ export async function runAgent(
         ? "no_mcp_called"
         : "success";
     run.exitCode = result.exitCode;
+    run.finishedAt = new Date().toISOString();
+    for (const destination of result.denied) warn(`egress blocked: ${destination}`);
+    if (config.otel) {
+      // Telemetry is optional: a failing collector must not fail the run.
+      await exportOtlp(config.otel, run, invocations).catch((error: Error) => warn(error.message));
+    }
     return { run, invocations, diff: result.diff, runDir: sink.runDir(run.id) };
   } catch (error) {
     run.status = "error";
     persistInvocations();
     throw error;
   } finally {
-    run.finishedAt = new Date().toISOString();
+    run.finishedAt ??= new Date().toISOString();
     sink.saveRun(run);
     rmSync(outputDir, { recursive: true, force: true });
     rmSync(join(bundle, ".."), { recursive: true, force: true });

@@ -4,6 +4,7 @@ import { dirname, join, posix } from "node:path";
 import type { GeneratedFile } from "../adapter.js";
 import { DIFF_SCRIPT, type WorkspaceDiff, parseDiffOutput } from "./diff.js";
 import { type Docker, type DockerOptions, dockerCli, dockerOk } from "./docker.js";
+import { type Egress, PROXY_ENV, startEgress } from "./egress.js";
 
 export const WORKSPACE_DIR = "/workspace";
 export const OUTPUT_DIR = "/tracecage/out";
@@ -31,6 +32,8 @@ export interface SandboxSpec {
   cleanPaths?: string[];
   timeoutSeconds: number;
   network?: string;
+  /** Restrict egress to these `host[:port]` entries. Takes precedence over `network`. */
+  allowedHosts?: string[];
   /** OCI runtime override, e.g. a microVM runtime. */
   runtime?: string;
   /** Host directory that receives the contents of {@link OUTPUT_DIR}. */
@@ -46,6 +49,8 @@ export interface SandboxResult {
   stderr: string;
   timedOut: boolean;
   diff: WorkspaceDiff;
+  /** Destinations refused by the egress allowlist. */
+  denied: string[];
 }
 
 function assertVolumeName(name: string): void {
@@ -122,6 +127,7 @@ export async function runSandbox(
   const agent = `tracecage-run-${spec.runId}`;
   const differ = `tracecage-diff-${spec.runId}`;
   let staged: string | undefined;
+  let egress: Egress | undefined;
 
   try {
     spec.signal?.throwIfAborted();
@@ -151,7 +157,15 @@ export async function runSandbox(
     await dockerOk(docker, ["start", "-a", seed]);
 
     staged = stage(spec);
-    await dockerOk(docker, createArgs(spec, agent, work));
+    let restricted = spec;
+    if (spec.allowedHosts) {
+      egress = await startEgress(
+        { runId: spec.runId, image: spec.image, allow: spec.allowedHosts },
+        docker,
+      );
+      restricted = { ...spec, network: egress.network, env: { ...spec.env, ...PROXY_ENV } };
+    }
+    await dockerOk(docker, createArgs(restricted, agent, work));
     await dockerOk(docker, ["cp", `${staged}/.`, `${agent}:${INJECT_DIR}`]);
 
     let timedOut = false;
@@ -197,9 +211,11 @@ export async function runSandbox(
       stderr: run.stderr,
       timedOut,
       diff: parseDiffOutput(diff.stdout),
+      denied: (await egress?.denied()) ?? [],
     };
   } finally {
     await docker(["rm", "-f", seed, agent, differ]);
+    await egress?.close();
     await docker(["volume", "rm", "-f", base, work]);
     if (staged) rmSync(staged, { recursive: true, force: true });
   }

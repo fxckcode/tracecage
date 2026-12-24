@@ -56,3 +56,4 @@ export {
   codexAdapter,
   opencodeAdapter,
 } from "./adapters/index.js";
+export { exportOtlp, toOtlp } from "./otel.js";
