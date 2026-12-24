@@ -292,14 +292,34 @@ describe("getRunSummary", () => {
     const run = store.createRun(RUN_INPUT);
     const empty = store.getRunSummary(run.id);
     expect(empty).toEqual({
-      invocationCount: 0,
-      errorCount: 0,
+      protocolRequestCount: 0,
+      protocolErrorCount: 0,
+      transportErrorCount: 0,
+      jsonRpcErrorCount: 0,
+      toolCallCount: 0,
+      failedToolCallCount: 0,
       toolsInvoked: [],
-      avgLatencyMs: null,
-      p95LatencyMs: null,
+      avgToolLatencyMs: null,
+      p95ToolLatencyMs: null,
       durationMs: null,
     });
 
+    store.recordInvocation({
+      runId: run.id,
+      serverName: "ref",
+      transport: "stdio",
+      method: "initialize",
+      latencyMs: 100,
+      status: "ok",
+    });
+    store.recordInvocation({
+      runId: run.id,
+      serverName: "ref",
+      transport: "stdio",
+      method: "tools/list",
+      latencyMs: 200,
+      status: "ok",
+    });
     for (let i = 1; i <= 20; i++) {
       store.recordInvocation({
         runId: run.id,
@@ -315,12 +335,67 @@ describe("getRunSummary", () => {
     store.finishRun(run.id, { status: "success" });
 
     const summary = store.getRunSummary(run.id);
-    expect(summary.invocationCount).toBe(20);
-    expect(summary.errorCount).toBe(1);
+    expect(summary.protocolRequestCount).toBe(22);
+    expect(summary.protocolErrorCount).toBe(0);
+    expect(summary.toolCallCount).toBe(20);
+    expect(summary.failedToolCallCount).toBe(1);
     expect(summary.toolsInvoked.sort()).toEqual(["echo", "ping"]);
-    expect(summary.avgLatencyMs).toBeCloseTo(10.5);
-    expect(summary.p95LatencyMs).toBe(19);
+    expect(summary.avgToolLatencyMs).toBeCloseTo(10.5);
+    expect(summary.p95ToolLatencyMs).toBe(19);
     expect(summary.durationMs).toBeGreaterThanOrEqual(0);
+  });
+  test("initialize plus discovery plus two calls exposes the issue #47 contract", () => {
+    const store = open({ dbPath: ":memory:" });
+    const run = store.createRun(RUN_INPUT);
+    const record = (over: Partial<Parameters<TraceStore["recordInvocation"]>[0]>) =>
+      store.recordInvocation({
+        runId: run.id,
+        serverName: "ref",
+        transport: "stdio",
+        method: "tools/call",
+        latencyMs: 1,
+        status: "ok",
+        ...over,
+      });
+    record({ method: "initialize", toolName: undefined, latencyMs: 100 });
+    record({ method: "tools/list", toolName: undefined, latencyMs: 200 });
+    record({ toolName: "echo", latencyMs: 10 });
+    record({ toolName: "echo", latencyMs: 30, status: "error", errorClass: "tool" });
+    store.finishRun(run.id, { status: "success", exitCode: 0 });
+
+    expect(store.getRunSummary(run.id)).toMatchObject({
+      protocolRequestCount: 4,
+      protocolErrorCount: 0,
+      toolCallCount: 2,
+      failedToolCallCount: 1,
+      avgToolLatencyMs: 20,
+      p95ToolLatencyMs: 30,
+    });
+  });
+
+  test("transport and JSON-RPC errors are distinct from tool failures", () => {
+    const store = open({ dbPath: ":memory:" });
+    const run = store.createRun(RUN_INPUT);
+    for (const errorClass of ["transport", "json_rpc", "tool"] as const) {
+      store.recordInvocation({
+        runId: run.id,
+        serverName: "ref",
+        transport: "stdio",
+        method: "tools/call",
+        toolName: "echo",
+        latencyMs: 1,
+        status: "error",
+        errorClass,
+      });
+    }
+    const summary = store.getRunSummary(run.id);
+    expect(summary).toMatchObject({
+      protocolErrorCount: 2,
+      transportErrorCount: 1,
+      jsonRpcErrorCount: 1,
+      toolCallCount: 3,
+      failedToolCallCount: 1,
+    });
   });
 });
 

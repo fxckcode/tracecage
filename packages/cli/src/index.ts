@@ -1,13 +1,19 @@
 import { existsSync, statSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { AGENT_IDS, type AgentId, ConfigError, adapterFor, loadConfig } from "@tracecage/core";
+import {
+  AGENT_IDS,
+  type AgentId,
+  ConfigError,
+  adapterFor,
+  loadConfig,
+  summarizeInvocations,
+} from "@tracecage/core";
 import { startDashboardServer } from "@tracecage/dashboard";
 import { Command } from "commander";
 import { printComparison, runBatch } from "./batch.js";
+import { readRunDiff } from "./diff-command.js";
 import { authAgent, runAgent } from "./runner.js";
 import { SAMPLE_CONFIG } from "./sample-config.js";
-
-const NOT_IMPLEMENTED = 2;
 
 export function createProgram(): Command {
   const program = new Command();
@@ -110,10 +116,10 @@ export function createProgram(): Command {
                 unredacted: options.unredacted,
                 onOutput: (stream, chunk) => process[stream].write(chunk),
               });
-              const calls = invocations.filter((i) => i.method === "tools/call").length;
+              const summary = summarizeInvocations(invocations);
               console.log(
-                `\n${adapter.id}: ${run.status} (exit ${run.exitCode}), ${calls} tool calls, ` +
-                  `files +${diff.filesAdded} ~${diff.filesModified} -${diff.filesDeleted}\n${runDir}`,
+                `\n${adapter.id}: ${run.status} (exit ${run.exitCode}), ${summary.toolCallCount} tool calls, ` +
+                  `${summary.failedToolCallCount} failed, files +${diff.filesAdded} ~${diff.filesModified} -${diff.filesDeleted}\n${runDir}`,
               );
               if (run.status !== "success") process.exitCode = 1;
             }
@@ -147,11 +153,15 @@ export function createProgram(): Command {
 
   program
     .command("diff")
-    .description("Inspect post-run workspace changes for a run")
+    .description("Show stored workspace changes for a recorded run (no Docker required)")
     .argument("<run-id>", "id of a recorded run")
     .action((runId: string) => {
-      console.error(`tracecage diff ${runId}: not implemented yet (see issue #3)`);
-      process.exitCode = NOT_IMPLEMENTED;
+      try {
+        console.log(readRunDiff(runId));
+      } catch (error) {
+        console.error(error instanceof Error ? error.message : String(error));
+        process.exitCode = 1;
+      }
     });
 
   program

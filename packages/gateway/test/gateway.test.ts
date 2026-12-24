@@ -27,6 +27,7 @@ const read = (path: string): McpInvocation[] =>
     .map((line) => JSON.parse(line));
 
 async function exercise(client: Client) {
+  await client.listTools();
   const ok = await client.callTool({ name: "echo", arguments: { text: "hello" } });
   expect(ok.content).toEqual([{ type: "text", text: "hello" }]);
   expect((await client.callTool({ name: "fail", arguments: {} })).isError).toBe(true);
@@ -85,7 +86,14 @@ describe("stdio wrapper (bundled, run with node)", () => {
     });
     await exercise(client);
     await client.close();
-    const calls = read(events).filter((e) => e.method === "tools/call");
+    const recorded = read(events);
+    expect(recorded.map((e) => e.method)).toEqual([
+      "initialize",
+      "tools/list",
+      "tools/call",
+      "tools/call",
+    ]);
+    const calls = recorded.filter((e) => e.method === "tools/call");
     expect(calls.map((c) => [c.toolName, c.status, c.errorClass])).toEqual([
       ["echo", "ok", null],
       ["fail", "error", "tool"],

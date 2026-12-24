@@ -52,19 +52,31 @@ export function buildComparisonMatrix(entries: BatchEntry[]): ComparisonRow[] {
     },
     {
       label: "MCP requests",
-      cells: cols.map((e) => ({ text: String(e.summary.invocationCount) })),
+      cells: cols.map((e) => ({ text: String(e.summary.protocolRequestCount) })),
+    },
+    {
+      label: "Protocol errors",
+      cells: cols.map((e) => ({ text: String(e.summary.protocolErrorCount) })),
+    },
+    {
+      label: "Tool calls",
+      cells: cols.map((e) => ({ text: String(e.summary.toolCallCount) })),
+    },
+    {
+      label: "Failed tool calls",
+      cells: cols.map((e) => ({ text: String(e.summary.failedToolCallCount) })),
     },
     {
       label: "Tools",
       cells: cols.map((e) => ({ text: e.summary.toolsInvoked.join(", ") || "—" })),
     },
     metricRow(
-      "Avg latency",
-      cols.map((e) => e.summary.avgLatencyMs),
+      "Avg tool latency",
+      cols.map((e) => e.summary.avgToolLatencyMs),
     ),
     metricRow(
-      "P95 latency",
-      cols.map((e) => e.summary.p95LatencyMs),
+      "P95 tool latency",
+      cols.map((e) => e.summary.p95ToolLatencyMs),
     ),
     {
       label: "Duration",

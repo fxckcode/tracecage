@@ -82,11 +82,23 @@ export interface BatchInfo {
 }
 
 export interface RunSummary {
-  invocationCount: number;
-  errorCount: number;
+  /** Recorded MCP protocol requests, including handshake and discovery methods. */
+  protocolRequestCount: number;
+  /** Transport and JSON-RPC protocol failures; tool-level `isError` results are not protocol errors. */
+  protocolErrorCount: number;
+  /** Protocol requests whose failure happened before a valid tool response (any method). */
+  transportErrorCount: number;
+  /** JSON-RPC error responses (any method). */
+  jsonRpcErrorCount: number;
+  /** `tools/call` requests, whether they succeeded or failed. */
+  toolCallCount: number;
+  /** Tool calls whose result was a tool-level failure (`isError`, error class `tool`). */
+  failedToolCallCount: number;
   toolsInvoked: string[];
-  avgLatencyMs: number | null;
-  p95LatencyMs: number | null;
+  /** Mean latency over `tools/call` only; null when no tool was called. */
+  avgToolLatencyMs: number | null;
+  /** P95 latency over `tools/call` only; null when no tool was called. */
+  p95ToolLatencyMs: number | null;
   durationMs: number | null;
 }
 
@@ -191,6 +203,42 @@ export interface TraceStats {
   agents: ({ agent: string } & LatencyStats)[];
   /** Runs per local calendar day (`YYYY-MM-DD`), oldest first; days without runs are omitted. */
   days: ({ day: string } & Record<RunStatus, number>)[];
+}
+
+export interface InvocationSummaryInput {
+  method: string;
+  toolName?: string | null;
+  latencyMs: number;
+  errorClass?: InvocationErrorClass | null;
+}
+
+/**
+ * Shared run/batch comparison contract: protocol requests are counted separately
+ * from tool calls, and latency statistics cover `tools/call` only.
+ */
+export function summarizeInvocations(
+  invocations: InvocationSummaryInput[],
+  durationMs: number | null = null,
+): RunSummary {
+  const calls = invocations.filter((i) => i.method === "tools/call");
+  const latencies = calls.map((i) => i.latencyMs).sort((a, b) => a - b);
+  const n = latencies.length;
+  const transportErrorCount = invocations.filter((i) => i.errorClass === "transport").length;
+  const jsonRpcErrorCount = invocations.filter((i) => i.errorClass === "json_rpc").length;
+  return {
+    protocolRequestCount: invocations.length,
+    protocolErrorCount: transportErrorCount + jsonRpcErrorCount,
+    transportErrorCount,
+    jsonRpcErrorCount,
+    toolCallCount: calls.length,
+    failedToolCallCount: calls.filter((i) => i.errorClass === "tool").length,
+    toolsInvoked: [
+      ...new Set(calls.map((i) => i.toolName).filter((tool): tool is string => tool != null)),
+    ],
+    avgToolLatencyMs: n > 0 ? latencies.reduce((sum, ms) => sum + ms, 0) / n : null,
+    p95ToolLatencyMs: n > 0 ? (latencies[Math.ceil(0.95 * n) - 1] ?? null) : null,
+    durationMs,
+  };
 }
 
 // ---------- redaction ----------
@@ -753,22 +801,11 @@ export class TraceStore {
 
   getRunSummary(runId: string): RunSummary {
     const run = this.getRun(runId);
-    const invocations = this.listInvocations(runId);
-    const latencies = invocations.map((i) => i.latencyMs).sort((a, b) => a - b);
-    const n = latencies.length;
-    const p95 = n > 0 ? (latencies[Math.ceil(0.95 * n) - 1] ?? null) : null;
-    const avg = n > 0 ? latencies.reduce((a, b) => a + b, 0) / n : null;
-    return {
-      invocationCount: invocations.length,
-      errorCount: invocations.filter((i) => i.status === "error").length,
-      toolsInvoked: [...new Set(invocations.map((i) => i.toolName).filter((t) => t !== null))],
-      avgLatencyMs: avg,
-      p95LatencyMs: p95,
-      durationMs:
-        run?.finishedAt !== null && run?.finishedAt !== undefined && run
-          ? run.finishedAt - run.startedAt
-          : null,
-    };
+    const durationMs =
+      run?.finishedAt !== null && run?.finishedAt !== undefined && run
+        ? run.finishedAt - run.startedAt
+        : null;
+    return summarizeInvocations(this.listInvocations(runId), durationMs);
   }
 
   getChangesSince(cursor: ChangeCursor): Changes {

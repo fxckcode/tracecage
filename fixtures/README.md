@@ -33,7 +33,8 @@ a temp dir before each run and verify the host copy is untouched.
 ## `tracecage.yaml` — sample scenario
 
 Exercises both servers in one run (stdio via `ref-stdio`, Streamable HTTP via
-`ref-http`). Start the HTTP server first, then:
+`ref-http`) and asks the agent to write the echoed text to `result.txt`, leaving a
+workspace diff that `tracecage diff <run-id>` can inspect. Start the HTTP server first, then:
 
 ```bash
 bun fixtures/mcp/http-server.ts --port 8787 &

@@ -1,5 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { type AgentId, type RunRecord, type TraceCageConfig, adapterFor } from "@tracecage/core";
+import {
+  type AgentId,
+  type RunRecord,
+  type TraceCageConfig,
+  adapterFor,
+  summarizeInvocations,
+} from "@tracecage/core";
 import { type RunOptions, type RunOutcome, defaultTraceSink, runAgent } from "./runner.js";
 
 export interface BatchMember {
@@ -95,20 +101,25 @@ export async function runBatch(
 
 /** Metrics for one batch member, used by the comparison table. */
 export function memberMetrics(member: BatchMember) {
-  const calls = (member.outcome?.invocations ?? []).filter((i) => i.method === "tools/call");
-  const latencies = calls.map((i) => i.latencyMs).sort((a, b) => a - b);
-  const avg = latencies.length ? latencies.reduce((a, b) => a + b, 0) / latencies.length : null;
-  const p95 = latencies.length ? (latencies[Math.ceil(0.95 * latencies.length) - 1] ?? null) : null;
-  const tools = [...new Set(calls.map((i) => i.toolName).filter((t): t is string => !!t))];
+  const summary = summarizeInvocations(member.outcome?.invocations ?? []);
   const diff = member.outcome?.diff;
   return {
-    calls: calls.length,
-    tools,
-    avgLatencyMs: avg,
-    p95LatencyMs: p95,
-    filesAdded: diff?.filesAdded ?? 0,
-    filesModified: diff?.filesModified ?? 0,
-    filesDeleted: diff?.filesDeleted ?? 0,
+    protocolRequestCount: summary.protocolRequestCount,
+    protocolErrorCount: summary.protocolErrorCount,
+    transportErrorCount: summary.transportErrorCount,
+    jsonRpcErrorCount: summary.jsonRpcErrorCount,
+    toolCallCount: summary.toolCallCount,
+    failedToolCallCount: summary.failedToolCallCount,
+    tools: summary.toolsInvoked,
+    avgToolLatencyMs: summary.avgToolLatencyMs,
+    p95ToolLatencyMs: summary.p95ToolLatencyMs,
+    diff: diff
+      ? {
+          filesAdded: diff.filesAdded,
+          filesModified: diff.filesModified,
+          filesDeleted: diff.filesDeleted,
+        }
+      : null,
   };
 }
 
@@ -116,18 +127,32 @@ const fmtMs = (value: number | null) => (value === null ? "-" : `${value.toFixed
 
 /** Prints the per-agent comparison table shown after a batch finishes. */
 export function printComparison(result: BatchResult): void {
-  const header = ["agent", "status", "calls", "tools", "avg", "p95", "diff"];
+  const header = [
+    "agent",
+    "status",
+    "requests",
+    "calls",
+    "failed",
+    "tools",
+    "avg",
+    "p95",
+    "diff",
+    "exit",
+  ];
   const rows = result.members.map((member) => {
     const m = memberMetrics(member);
     const detail = member.error ? `${member.run.status} (${member.error})` : member.run.status;
     return [
       member.agent,
       detail,
-      String(m.calls),
+      String(m.protocolRequestCount),
+      String(m.toolCallCount),
+      String(m.failedToolCallCount),
       m.tools.join(",") || "-",
-      fmtMs(m.avgLatencyMs),
-      fmtMs(m.p95LatencyMs),
-      `+${m.filesAdded} ~${m.filesModified} -${m.filesDeleted}`,
+      fmtMs(m.avgToolLatencyMs),
+      fmtMs(m.p95ToolLatencyMs),
+      m.diff ? `+${m.diff.filesAdded} ~${m.diff.filesModified} -${m.diff.filesDeleted}` : "—",
+      member.run.exitCode === undefined ? "—" : String(member.run.exitCode),
     ];
   });
   const widths = header.map((h, i) =>

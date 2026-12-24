@@ -93,6 +93,18 @@ skills/plugins mounts (`resolveBundleMounts`). A failing member is recorded as
 (`GET /api/batches`), and the UI renders a comparison matrix plus a side-by-side
 invocation/diff inspector.
 
+Batch and run summaries share one metrics contract: `protocolRequestCount` covers all
+recorded MCP protocol requests, while `toolCallCount`, `failedToolCallCount`,
+`avgToolLatencyMs` and `p95ToolLatencyMs` cover only `tools/call`. Tool-level `isError`
+results are failed tool calls even when the agent process exits zero; transport and
+JSON-RPC failures remain protocol errors. Discovery-only runs therefore show zero tool
+calls and unavailable (`null`) tool latency rather than latency polluted by `initialize`
+or `tools/list`.
+
+An unavailable workspace diff is `null`, distinct from a stored diff with zero changed
+files. `tracecage diff <run-id>` reads the same stored patch directly from TraceCage
+home without Docker and elides binary patch payloads.
+
 ## A run, end to end
 
 ```mermaid

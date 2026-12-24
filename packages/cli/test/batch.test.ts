@@ -5,12 +5,14 @@ import { join } from "node:path";
 import {
   type Docker,
   type DockerOptions,
+  type McpInvocation,
+  type RunRecord,
   SqliteTraceSink,
   type TraceStore,
   loadConfig,
   openTraceStore,
 } from "@tracecage/core";
-import { runBatch } from "../src/batch.js";
+import { memberMetrics, printComparison, runBatch } from "../src/batch.js";
 
 const DIFF_MARKER = "---tracecage-patch---\n";
 const temps: string[] = [];
@@ -226,3 +228,133 @@ function sandboxFailureScenario() {
   );
   return { config: loadConfig(path), configDir: workspace };
 }
+
+describe("batch comparison metrics", () => {
+  function invocation(over: Partial<McpInvocation>): McpInvocation {
+    return {
+      serverName: "ref",
+      transport: "stdio",
+      method: "tools/call",
+      latencyMs: 10,
+      status: "ok",
+      errorClass: null,
+      createdAt: new Date().toISOString(),
+      ...over,
+    };
+  }
+
+  function run(over: Partial<RunRecord> = {}): RunRecord {
+    return {
+      id: "run-compare",
+      batchId: "batch-compare",
+      agent: "claude",
+      scenarioName: "s",
+      prompt: "p",
+      status: "success",
+      startedAt: new Date().toISOString(),
+      finishedAt: new Date().toISOString(),
+      exitCode: 0,
+      workspaceSrc: "/w",
+      ...over,
+    };
+  }
+
+  function memberWith(invocations: McpInvocation[], patch = "") {
+    return {
+      agent: "claude" as const,
+      run: run(),
+      outcome: {
+        run: run(),
+        invocations,
+        diff: { filesAdded: 0, filesModified: 0, filesDeleted: 0, patch },
+        runDir: "/tmp/run",
+      },
+    };
+  }
+
+  test("counts only tools/call and tool-level failures even when exit is zero", () => {
+    const member = memberWith([
+      invocation({ method: "initialize", latencyMs: 100 }),
+      invocation({ method: "tools/list", latencyMs: 200 }),
+      invocation({ toolName: "echo", latencyMs: 10 }),
+      invocation({ toolName: "echo", latencyMs: 30, status: "error", errorClass: "tool" }),
+    ]);
+
+    const metrics = memberMetrics(member);
+    expect(metrics).toMatchObject({
+      protocolRequestCount: 4,
+      protocolErrorCount: 0,
+      toolCallCount: 2,
+      failedToolCallCount: 1,
+      avgToolLatencyMs: 20,
+      p95ToolLatencyMs: 30,
+    });
+    expect(member.run.status).toBe("success");
+    expect(member.run.exitCode).toBe(0);
+  });
+
+  test("prints protocol requests, tool failures, latency, diff, and exit as separate columns", () => {
+    const member = memberWith([
+      invocation({ method: "initialize", latencyMs: 100 }),
+      invocation({ method: "tools/list", latencyMs: 200 }),
+      invocation({ toolName: "echo", latencyMs: 10 }),
+      invocation({ toolName: "echo", latencyMs: 30, status: "error", errorClass: "tool" }),
+    ]);
+    const lines: string[] = [];
+    const original = console.log;
+    console.log = (line: string) => lines.push(line);
+    try {
+      printComparison({ batchId: "batch-compare", members: [member] });
+    } finally {
+      console.log = original;
+    }
+    const table = lines.join("\n");
+    expect(table).toMatch(/requests\s+calls\s+failed\s+tools\s+avg\s+p95\s+diff\s+exit/);
+    expect(table).toMatch(/claude\s+success\s+4\s+2\s+1\s+echo\s+20ms\s+30ms\s+\+0 ~0 -0\s+0/);
+  });
+
+  test("discovery-only has zero calls and unavailable latency", () => {
+    const metrics = memberMetrics(
+      memberWith([
+        invocation({ method: "initialize", latencyMs: 100 }),
+        invocation({ method: "tools/list", latencyMs: 200 }),
+      ]),
+    );
+    expect(metrics).toMatchObject({
+      protocolRequestCount: 2,
+      toolCallCount: 0,
+      failedToolCallCount: 0,
+      avgToolLatencyMs: null,
+      p95ToolLatencyMs: null,
+    });
+  });
+
+  test("transport errors are protocol errors, not tool failures", () => {
+    const metrics = memberMetrics(
+      memberWith([
+        invocation({
+          toolName: "echo",
+          status: "error",
+          errorClass: "transport",
+          errorMessage: "server closed",
+        }),
+      ]),
+    );
+    expect(metrics.protocolErrorCount).toBe(1);
+    expect(metrics.transportErrorCount).toBe(1);
+    expect(metrics.jsonRpcErrorCount).toBe(0);
+    expect(metrics.failedToolCallCount).toBe(0);
+  });
+
+  test("keeps an unavailable diff distinct from zero changes", () => {
+    const unavailable = memberMetrics({
+      agent: "codex",
+      run: run({ agent: "codex", status: "error", exitCode: 1 }),
+      error: "sandbox exploded",
+    });
+    expect(unavailable.diff).toBeNull();
+
+    const empty = memberMetrics(memberWith([]));
+    expect(empty.diff).toEqual({ filesAdded: 0, filesModified: 0, filesDeleted: 0 });
+  });
+});

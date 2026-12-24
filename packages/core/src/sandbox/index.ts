@@ -5,7 +5,14 @@ export {
   dockerCli,
   dockerOk,
 } from "./docker.js";
-export { type WorkspaceDiff, parseDiffOutput } from "./diff.js";
+export {
+  type DiffFileSection,
+  type WorkspaceDiff,
+  isBinaryDiffSection,
+  parseDiffOutput,
+  sanitizeBinaryPatchSection,
+  splitUnifiedDiff,
+} from "./diff.js";
 export {
   OUTPUT_DIR,
   WORKSPACE_DIR,

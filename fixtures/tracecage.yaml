@@ -4,7 +4,7 @@ version: 1
 name: fixture-smoke
 agents: [claude, codex]
 workspace: ./workspace
-prompt: "Call the echo tool on both ref-stdio and ref-http with the text 'hello from tracecage'"
+prompt: "Call the echo tool on both ref-stdio and ref-http with the text 'hello from tracecage', then write that echoed text to result.txt"
 timeout_seconds: 300
 mcp_servers:
   - name: ref-stdio
