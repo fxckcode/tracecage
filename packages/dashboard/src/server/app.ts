@@ -45,18 +45,43 @@ export function createApp({ store, hub, staticDir }: CreateAppOptions): Hono {
     if (status !== undefined && !RUN_STATUSES.has(status as StoredRunStatus)) {
       return c.json({ error: `invalid status "${status}"` }, 400);
     }
-    const runs = store
-      .listRuns({
-        agent: q.agent,
-        status: status as StoredRunStatus | undefined,
-        scenario: q.scenario,
-        batchId: q.batch,
-        limit: q.limit === undefined ? undefined : Number(q.limit),
-        offset: q.offset === undefined ? undefined : Number(q.offset),
-      })
-      .map((run) => ({ run, summary: store.getRunSummary(run.id) }));
-    return c.json({ runs });
+    const limit = intParam(q.limit, 50, 1, 200);
+    const offset = intParam(q.offset, 0, 0, Number.MAX_SAFE_INTEGER);
+    if (limit === null || offset === null) {
+      return c.json({ error: "limit must be 1-200 and offset 0 or more" }, 400);
+    }
+    let before: { startedAt: number; id: string } | undefined;
+    if (q.beforeStartedAt !== undefined || q.beforeId !== undefined) {
+      const startedAt = intParam(q.beforeStartedAt, -1, 0, Number.MAX_SAFE_INTEGER);
+      if (startedAt === null || startedAt < 0 || !q.beforeId) {
+        return c.json(
+          { error: "beforeStartedAt (integer >= 0) and beforeId must both be provided" },
+          400,
+        );
+      }
+      before = { startedAt, id: q.beforeId };
+    }
+    const { runs, total } = store.searchRuns({
+      agent: q.agent,
+      status: status as StoredRunStatus | undefined,
+      scenario: q.scenario,
+      batchId: q.batch,
+      search: q.q,
+      before,
+      limit,
+      offset,
+    });
+    const summaries = store.getRunSummaries(runs);
+    return c.json({
+      runs: runs.map((run) => ({
+        run,
+        summary: summaries.get(run.id) ?? store.getRunSummary(run.id),
+      })),
+      total,
+    });
   });
+
+  api.get("/overview", (c) => c.json(store.getOverview()));
 
   api.get("/runs/:id", (c) => {
     const run = store.getRun(c.req.param("id"));
@@ -118,6 +143,7 @@ export function createApp({ store, hub, staticDir }: CreateAppOptions): Hono {
   api.get("/batches/:id", (c) => {
     const runs = store.getBatch(c.req.param("id"));
     if (!runs.length) return c.json({ error: "batch not found" }, 404);
+    const summaries = store.getRunSummaries(runs);
     return c.json({
       batchId: c.req.param("id"),
       scenarioName: runs[0]?.scenarioName,
@@ -125,7 +151,7 @@ export function createApp({ store, hub, staticDir }: CreateAppOptions): Hono {
         const diff = store.getDiff(run.id);
         return {
           run,
-          summary: store.getRunSummary(run.id),
+          summary: summaries.get(run.id) ?? store.getRunSummary(run.id),
           diff: diff
             ? {
                 filesAdded: diff.filesAdded,

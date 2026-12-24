@@ -5,6 +5,7 @@ import type {
   DiffResponse,
   InvocationSearchResponse,
   InvocationsResponse,
+  OverviewResponse,
   RunDetailResponse,
   RunEventsResponse,
   RunsResponse,
@@ -23,6 +24,11 @@ async function get<T>(path: string): Promise<T> {
 export interface RunFilters {
   agent?: string;
   status?: StoredRunStatus | "";
+  q?: string;
+  limit?: number;
+  offset?: number;
+  beforeStartedAt?: number;
+  beforeId?: string;
 }
 
 export interface CallFilters {
@@ -40,9 +46,17 @@ export const api = {
     const params = new URLSearchParams();
     if (filters.agent) params.set("agent", filters.agent);
     if (filters.status) params.set("status", filters.status);
+    if (filters.q) params.set("q", filters.q);
+    if (filters.limit !== undefined) params.set("limit", String(filters.limit));
+    if (filters.offset) params.set("offset", String(filters.offset));
+    if (filters.beforeStartedAt !== undefined && filters.beforeId) {
+      params.set("beforeStartedAt", String(filters.beforeStartedAt));
+      params.set("beforeId", filters.beforeId);
+    }
     const qs = params.toString();
     return get<RunsResponse>(`/api/runs${qs ? `?${qs}` : ""}`);
   },
+  getOverview: () => get<OverviewResponse>("/api/overview"),
   getRun: (id: string) => get<RunDetailResponse>(`/api/runs/${id}`),
   listInvocations: (id: string) => get<InvocationsResponse>(`/api/runs/${id}/invocations`),
   listEvents: (id: string) => get<RunEventsResponse>(`/api/runs/${id}/events`),

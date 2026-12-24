@@ -1,12 +1,15 @@
-import type { Run, RunSummary, StoredRunStatus } from "@tracecage/core";
+import type { RunAnchor, StoredRunStatus } from "@tracecage/core";
 import { useEffect, useMemo, useState } from "react";
+import type { RunWithSummary } from "../shared/api-types.js";
 import { Metrics } from "./Metrics.js";
 import { api } from "./api.js";
 import { AgentTile, Segmented, StatusText } from "./components.js";
 import { runHref } from "./hooks.js";
-import { filterRuns, shortId } from "./lib/runs.js";
+import { mergeRunPage, shortId } from "./lib/runs.js";
 import { formatDuration, formatMs, formatStarted } from "./lib/state.js";
 import type { UiState } from "./lib/state.js";
+
+const PAGE_SIZE = 50;
 
 const STATUSES: { value: StoredRunStatus | ""; label: string }[] = [
   { value: "", label: "All" },
@@ -19,16 +22,51 @@ const STATUSES: { value: StoredRunStatus | ""; label: string }[] = [
 export function RunsList({ agent, live }: { agent?: string; live: UiState }) {
   const [status, setStatus] = useState<StoredRunStatus | "">("");
   const [search, setSearch] = useState("");
-  const [serverRuns, setServerRuns] = useState<{ run: Run; summary: RunSummary }[] | null>(null);
+  const [page, setPage] = useState(0);
+  const [anchor, setAnchor] = useState<RunAnchor | null>(null);
+  const [pageData, setPageData] = useState<{
+    key: string;
+    page: number;
+    runs: RunWithSummary[];
+    total: number;
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  // Agent lives in the URL hash; reset to live page 1 when it changes.
+  const [shownAgent, setShownAgent] = useState(agent);
+  if (agent !== shownAgent) {
+    setShownAgent(agent);
+    setPage(0);
+    setAnchor(null);
+  }
+
+  const q = search.trim();
+  const anchorStartedAt = page > 0 ? anchor?.startedAt : undefined;
+  const anchorId = page > 0 ? anchor?.id : undefined;
+  const requestKey = JSON.stringify([
+    agent ?? "",
+    status,
+    q,
+    page,
+    anchorStartedAt ?? null,
+    anchorId ?? null,
+  ]);
 
   useEffect(() => {
     let cancelled = false;
     api
-      .listRuns({ agent, status: status || undefined })
+      .listRuns({
+        agent,
+        status: status || undefined,
+        q: q || undefined,
+        limit: PAGE_SIZE,
+        offset: page * PAGE_SIZE,
+        beforeStartedAt: anchorStartedAt,
+        beforeId: anchorId,
+      })
       .then((r) => {
         if (!cancelled) {
-          setServerRuns(r.runs);
+          setPageData({ key: requestKey, page, runs: r.runs, total: r.total });
           setError(null);
         }
       })
@@ -36,26 +74,42 @@ export function RunsList({ agent, live }: { agent?: string; live: UiState }) {
     return () => {
       cancelled = true;
     };
-  }, [agent, status]);
+  }, [agent, status, q, page, anchorStartedAt, anchorId, requestKey]);
 
-  // Merge server-fetched rows with live updates (live wins by recency of update).
-  const runs = useMemo(() => {
-    const merged = new Map((serverRuns ?? []).map((r) => [r.run.id, r.run]));
-    for (const r of live.runs) {
-      const existing = merged.get(r.id);
-      if (!existing || r.updatedAt >= existing.updatedAt) merged.set(r.id, r);
+  const displayedPage = pageData?.page ?? page;
+  const loading = pageData?.key !== requestKey;
+
+  const { runs, summaries, total, newerLiveCount } = useMemo(
+    () =>
+      mergeRunPage({
+        page: displayedPage,
+        pageSize: PAGE_SIZE,
+        serverRuns: pageData?.runs ?? [],
+        serverTotal: pageData?.total ?? 0,
+        liveRuns: live.runs,
+        liveSummaries: live.summaries,
+        query: { agent, status, search: q },
+        anchor,
+      }),
+    [displayedPage, pageData, live.runs, live.summaries, agent, status, q, anchor],
+  );
+
+  const filtered = Boolean(agent || status || q);
+  const first = displayedPage * PAGE_SIZE;
+  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+
+  const goToPage = (target: number) => {
+    const clamped = Math.max(0, Math.min(target, totalPages - 1));
+    if (clamped === 0) {
+      setAnchor(null);
+      setPage(0);
+      return;
     }
-    const out = [...merged.values()];
-    out.sort((a, b) => b.startedAt - a.startedAt || a.id.localeCompare(b.id));
-    return filterRuns(out, { agent, status, search });
-  }, [serverRuns, live.runs, agent, status, search]);
-
-  const summaries = useMemo(() => {
-    const map = Object.fromEntries((serverRuns ?? []).map((r) => [r.run.id, r.summary]));
-    return { ...map, ...live.summaries };
-  }, [serverRuns, live.summaries]);
-
-  const filtered = Boolean(agent || status || search.trim());
+    if (page === 0 && !anchor && runs[0]) {
+      setAnchor({ startedAt: runs[0].startedAt, id: runs[0].id });
+    }
+    setPage(clamped);
+  };
 
   return (
     <section aria-label="Runs" className="page">
@@ -66,9 +120,22 @@ export function RunsList({ agent, live }: { agent?: string; live: UiState }) {
           aria-label="Search runs"
           placeholder="Search scenario, agent or ID"
           value={search}
-          onChange={(e) => setSearch(e.target.value)}
+          onChange={(e) => {
+            setSearch(e.target.value);
+            setPage(0);
+            setAnchor(null);
+          }}
         />
-        <Segmented label="Status" value={status} options={STATUSES} onChange={setStatus} />
+        <Segmented
+          label="Status"
+          value={status}
+          options={STATUSES}
+          onChange={(value) => {
+            setStatus(value);
+            setPage(0);
+            setAnchor(null);
+          }}
+        />
         {filtered && (
           <button
             type="button"
@@ -76,6 +143,8 @@ export function RunsList({ agent, live }: { agent?: string; live: UiState }) {
             onClick={() => {
               setStatus("");
               setSearch("");
+              setPage(0);
+              setAnchor(null);
               window.location.hash = "#/";
             }}
           >
@@ -84,7 +153,7 @@ export function RunsList({ agent, live }: { agent?: string; live: UiState }) {
         )}
       </div>
 
-      {!filtered && <Metrics live={live} />}
+      {!filtered && page === 0 && <Metrics live={live} />}
 
       {error && (
         <div role="alert" className="notice notice-error">
@@ -93,7 +162,7 @@ export function RunsList({ agent, live }: { agent?: string; live: UiState }) {
         </div>
       )}
 
-      {serverRuns !== null && runs.length === 0 ? (
+      {pageData !== null && runs.length === 0 ? (
         <div className="blank card">
           {filtered ? (
             <h2>No matching runs</h2>
@@ -106,7 +175,7 @@ export function RunsList({ agent, live }: { agent?: string; live: UiState }) {
           )}
         </div>
       ) : (
-        <div className="card table-wrap">
+        <div className="card table-wrap" aria-busy={loading}>
           <table>
             <thead>
               <tr>
@@ -157,6 +226,52 @@ export function RunsList({ agent, live }: { agent?: string; live: UiState }) {
               })}
             </tbody>
           </table>
+        </div>
+      )}
+
+      {pageData !== null && (total > PAGE_SIZE || displayedPage > 0) && (
+        <div className="toolbar" aria-label="Pagination">
+          <span className="mono muted">
+            {total === 0 ? 0 : Math.min(first + 1, total)}–{Math.min(first + PAGE_SIZE, total)} of{" "}
+            {total} · Page {displayedPage + 1} of {totalPages}
+          </span>
+          {displayedPage > 0 && newerLiveCount > 0 && (
+            <button type="button" className="button button-quiet" onClick={() => goToPage(0)}>
+              {newerLiveCount} new — back to page 1
+            </button>
+          )}
+          <button
+            type="button"
+            className="button push"
+            disabled={page === 0}
+            onClick={() => goToPage(0)}
+          >
+            First
+          </button>
+          <button
+            type="button"
+            className="button"
+            disabled={page === 0}
+            onClick={() => goToPage(page - 1)}
+          >
+            Previous
+          </button>
+          <button
+            type="button"
+            className="button"
+            disabled={first + PAGE_SIZE >= total}
+            onClick={() => goToPage(page + 1)}
+          >
+            Next
+          </button>
+          <button
+            type="button"
+            className="button"
+            disabled={page >= totalPages - 1}
+            onClick={() => goToPage(totalPages - 1)}
+          >
+            Last
+          </button>
         </div>
       )}
     </section>

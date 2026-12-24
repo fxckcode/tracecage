@@ -1,6 +1,7 @@
 import type {
   BatchInfo,
   ChangeCursor,
+  HistoryOverview,
   InvocationMatch,
   Run,
   RunEvent,
@@ -17,7 +18,11 @@ export interface RunWithSummary {
 
 export interface RunsResponse {
   runs: RunWithSummary[];
+  /** Matches before pagination. */
+  total: number;
 }
+
+export type OverviewResponse = HistoryOverview;
 
 export interface RunDetailResponse {
   run: Run;

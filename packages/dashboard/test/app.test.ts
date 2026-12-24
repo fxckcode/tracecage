@@ -73,12 +73,14 @@ describe("REST API", () => {
 
     const all = await (await app.request("/api/runs")).json();
     expect(all.runs).toHaveLength(2);
+    expect(all.total).toBe(2);
     const entry = all.runs.find((r: { run: { id: string } }) => r.run.id === run.id);
     expect(entry.summary.invocationCount).toBe(1);
     expect(entry.summary.durationMs).toBeGreaterThanOrEqual(0);
 
     const byAgent = await (await app.request("/api/runs?agent=codex")).json();
     expect(byAgent.runs).toHaveLength(1);
+    expect(byAgent.total).toBe(1);
     const byScenario = await (await app.request("/api/runs?scenario=other")).json();
     expect(byScenario.runs).toHaveLength(1);
     const byStatus = await (await app.request("/api/runs?status=running")).json();
@@ -87,6 +89,74 @@ describe("REST API", () => {
     const bad = await app.request("/api/runs?status=bogus");
     expect(bad.status).toBe(400);
     expect((await bad.json()).error).toContain("invalid status");
+  });
+
+  test("GET /api/runs paginates, searches server-side, anchors pages, and validates params", async () => {
+    const store = makeStore();
+    const r1 = store.createRun({
+      ...RUN,
+      id: "legacy-01",
+      agent: "legacy",
+      scenarioName: "needle-old",
+      startedAt: 1000,
+    });
+    const r2 = store.createRun({ ...RUN, id: "claude-02", scenarioName: "mid", startedAt: 2000 });
+    const r3 = store.createRun({ ...RUN, id: "codex-03", scenarioName: "new", startedAt: 3000 });
+    const app = makeApp(store);
+
+    const p1 = await (await app.request("/api/runs?limit=2&offset=0")).json();
+    expect(p1.total).toBe(3);
+    expect(p1.runs.map((x: { run: { id: string } }) => x.run.id)).toEqual([r3.id, r2.id]);
+
+    // A new run arrives while the user is browsing; anchored page 2 must not shift.
+    store.createRun({ ...RUN, id: "claude-04", scenarioName: "live-new", startedAt: 4000 });
+    const p2 = await (
+      await app.request(
+        `/api/runs?limit=2&offset=2&beforeStartedAt=${r3.startedAt}&beforeId=${encodeURIComponent(r3.id)}`,
+      )
+    ).json();
+    expect(p2.total).toBe(3);
+    expect(p2.runs.map((x: { run: { id: string } }) => x.run.id)).toEqual([r1.id]);
+
+    const found = await (await app.request("/api/runs?q=NEEDLE-OLD")).json();
+    expect(found.total).toBe(1);
+    expect(found.runs[0].run.id).toBe(r1.id);
+
+    for (const query of [
+      "runs?limit=0",
+      "runs?limit=201",
+      "runs?limit=",
+      "runs?offset=-1",
+      "runs?beforeStartedAt=1000",
+      "runs?beforeId=abc",
+      "runs?beforeStartedAt=nope&beforeId=abc",
+    ]) {
+      expect((await app.request(`/api/${query}`)).status).toBe(400);
+    }
+  });
+
+  test("GET /api/overview derives agents from the entire history beyond 100 runs", async () => {
+    const store = makeStore();
+    const oldest = store.createRun({
+      ...RUN,
+      id: "ancient-1",
+      agent: "ancient-agent",
+      scenarioName: "first",
+      startedAt: 100,
+    });
+    store.finishRun(oldest.id, { status: "success" });
+    for (let i = 1; i <= 105; i++) {
+      store.createRun({ ...RUN, id: `claude-${i}`, agent: "claude", startedAt: 100 + i });
+    }
+    const app = makeApp(store);
+    const res = await app.request("/api/overview");
+    expect(res.status).toBe(200);
+    const overview = await res.json();
+    expect(overview.runCount).toBe(106);
+    expect(overview.agents.map((a: { agent: string }) => a.agent)).toEqual([
+      "ancient-agent",
+      "claude",
+    ]);
   });
 
   test("GET /api/runs/:id returns detail or 404", async () => {
@@ -216,6 +286,26 @@ describe("SSE /api/events", () => {
     expect(server.hub.subscriberCount).toBe(0);
     server.stop();
   }, 15000);
+
+  test("EventHub.currentCursor initializes to latest id even beyond 1000 rows", () => {
+    const store = openTraceStore({ dbPath: ":memory:" });
+    stores.push(store);
+    const run = store.createRun(RUN);
+    for (let i = 0; i < 1050; i++) {
+      store.recordInvocation({
+        runId: run.id,
+        serverName: "ref",
+        transport: "stdio",
+        method: "tools/call",
+        toolName: "echo",
+        latencyMs: 1,
+        status: "ok",
+      });
+    }
+    const hub = new EventHub(store);
+    hubs.push(hub);
+    expect(hub.currentCursor().invocationId).toBe(1050);
+  });
 });
 
 describe("batches API", () => {

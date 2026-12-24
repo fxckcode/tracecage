@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { Run, StoredInvocation } from "@tracecage/core";
 import { callsHref, parseHash, runHref } from "../src/ui/hooks.js";
 import { ACTIVITY_ROWS, buildActivity } from "../src/ui/lib/activity.js";
-import { filterRuns, latestRunByAgent } from "../src/ui/lib/runs.js";
+import { filterRuns, latestRunByAgent, mergeRunPage } from "../src/ui/lib/runs.js";
 import {
   RUN_SPAN_ID,
   buildTrace,
@@ -176,6 +176,96 @@ describe("runs", () => {
     const newer = { ...run, id: "claude-3-999999", startedAt: 3000, status: "running" as const };
     const finished = { ...newer, status: "success" as const, updatedAt: 4000 };
     expect(latestRunByAgent([newer, run, other, finished])).toEqual([finished, other]);
+  });
+
+  test("mergeRunPage applies live updates on page 0 without overflowing page size", () => {
+    const summary = {
+      invocationCount: 1,
+      errorCount: 0,
+      toolsInvoked: ["echo"],
+      avgLatencyMs: 10,
+      p95LatencyMs: 10,
+      durationMs: 100,
+    };
+    const r3 = { ...run, id: "r3", startedAt: 3000, updatedAt: 3000 };
+    const r2 = { ...run, id: "r2", startedAt: 2000, updatedAt: 2000 };
+    const liveNew = {
+      ...run,
+      id: "r4",
+      startedAt: 4000,
+      updatedAt: 4000,
+      status: "running" as const,
+    };
+    const liveAncient = { ...run, id: "r0", startedAt: 500, updatedAt: 5000 };
+
+    const merged = mergeRunPage({
+      page: 0,
+      pageSize: 2,
+      serverRuns: [
+        { run: r3, summary },
+        { run: r2, summary },
+      ],
+      serverTotal: 5,
+      liveRuns: [liveNew, liveAncient],
+      liveSummaries: { r4: { ...summary, invocationCount: 3 } },
+      query: {},
+      anchor: null,
+    });
+    expect(merged.runs.map((r) => r.id)).toEqual(["r4", "r3"]);
+    expect(merged.total).toBe(6);
+    expect(merged.summaries.r4?.invocationCount).toBe(3);
+    expect(merged.newerLiveCount).toBe(0);
+
+    // Updating an existing page-0 run so it no longer matches the active status filter drops it.
+    const r3Running = { ...r3, status: "running" as const };
+    const r3Done = { ...r3, status: "success" as const, updatedAt: 4000 };
+    const filtered = mergeRunPage({
+      page: 0,
+      pageSize: 2,
+      serverRuns: [{ run: r3Running, summary }],
+      serverTotal: 1,
+      liveRuns: [r3Done],
+      liveSummaries: {},
+      query: { status: "running" },
+      anchor: null,
+    });
+    expect(filtered.runs).toEqual([]);
+    expect(filtered.total).toBe(0);
+  });
+
+  test("mergeRunPage does not shift later pages when new live runs arrive", () => {
+    const summary = {
+      invocationCount: 1,
+      errorCount: 0,
+      toolsInvoked: ["echo"],
+      avgLatencyMs: 10,
+      p95LatencyMs: 10,
+      durationMs: 100,
+    };
+    const r2 = { ...run, id: "r2", startedAt: 2000, updatedAt: 2000, status: "running" as const };
+    const r1 = { ...run, id: "r1", startedAt: 1000, updatedAt: 1000 };
+    const r2Done = { ...r2, status: "success" as const, updatedAt: 5000 };
+    const liveNew = { ...run, id: "r5", startedAt: 5000, updatedAt: 5000 };
+
+    const merged = mergeRunPage({
+      page: 1,
+      pageSize: 2,
+      serverRuns: [
+        { run: r2, summary },
+        { run: r1, summary },
+      ],
+      serverTotal: 4,
+      liveRuns: [liveNew, r2Done],
+      liveSummaries: { r2: { ...summary, invocationCount: 7 } },
+      query: {},
+      anchor: { startedAt: 4000, id: "r4" },
+    });
+    // Exact same page rows in place; r5 does not shift page 2.
+    expect(merged.runs.map((r) => r.id)).toEqual(["r2", "r1"]);
+    expect(merged.runs[0]?.status).toBe("success");
+    expect(merged.summaries.r2?.invocationCount).toBe(7);
+    expect(merged.total).toBe(4);
+    expect(merged.newerLiveCount).toBe(1);
   });
 });
 

@@ -33,7 +33,7 @@ export class EventHub {
 
   /** Current cursor, seeded from the DB max on first use. */
   currentCursor(): ChangeCursor {
-    if (!this.cursor) this.cursor = this.store.getChangesSince(EMPTY_CURSOR).cursor;
+    if (!this.cursor) this.cursor = this.store.getLatestCursor();
     return this.cursor;
   }
 
@@ -84,5 +84,3 @@ export class EventHub {
     this.subscribers.clear();
   }
 }
-
-const EMPTY_CURSOR: ChangeCursor = { runsUpdatedAt: 0, invocationId: 0, eventId: 0 };

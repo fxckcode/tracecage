@@ -1,5 +1,4 @@
-import type { Run } from "@tracecage/core";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo } from "react";
 import { api } from "./api.js";
 import { AgentTile, Icon, SpanIcon, StatusText } from "./components.js";
 import { type ConnectionState, type Route, callsHref, useLiveQuery } from "./hooks.js";
@@ -32,23 +31,12 @@ export function Sidebar({
   live: UiState;
   connection: ConnectionState;
 }) {
-  const [runs, setRuns] = useState<Run[]>([]);
-
-  useEffect(() => {
-    let cancelled = false;
-    // The main view reports API errors; without data this group just stays hidden.
-    api
-      .listRuns()
-      .then((r) => !cancelled && setRuns(r.runs.map((x) => x.run)))
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  const { data: stats } = useLiveQuery("sidebar", () => api.getStats(), live.runs);
+  const { data: overview } = useLiveQuery("sidebar", () => api.getOverview(), live.runs);
   const activeServer = route.name === "calls" ? route.server : undefined;
-  const agents = useMemo(() => latestRunByAgent([...runs, ...live.runs]), [runs, live.runs]);
+  const agents = useMemo(
+    () => latestRunByAgent([...(overview?.agents ?? []), ...live.runs]),
+    [overview?.agents, live.runs],
+  );
   const activeAgent = route.name === "runs" ? route.agent : undefined;
   const onRuns = (route.name === "runs" && !activeAgent) || route.name === "run";
   const onBatches = route.name === "batches" || route.name === "batch";
@@ -61,9 +49,7 @@ export function Sidebar({
         <a href="#/" className="side-link" aria-current={onRuns ? "page" : undefined}>
           <Icon name="runs" />
           Runs
-          {stats && (
-            <span className="count">{Object.values(stats.runs).reduce((a, b) => a + b, 0)}</span>
-          )}
+          {overview && <span className="count">{overview.runCount}</span>}
         </a>
         <a
           href={callsHref()}
@@ -72,7 +58,7 @@ export function Sidebar({
         >
           <Icon name="calls" />
           MCP calls
-          {stats && <span className="count">{stats.calls.calls}</span>}
+          {overview && <span className="count">{overview.toolCallCount}</span>}
         </a>
         <a href="#/batches" className="side-link" aria-current={onBatches ? "page" : undefined}>
           <Icon name="compare" />
@@ -97,10 +83,10 @@ export function Sidebar({
           ))}
         </nav>
       )}
-      {stats && stats.servers.length > 0 && (
+      {overview && overview.servers.length > 0 && (
         <nav aria-label="MCP servers" className="side-servers">
           <p className="side-title">MCP servers</p>
-          {stats.servers.map(({ server, calls, errors }) => (
+          {overview.servers.map(({ server, calls, errors }) => (
             <a
               key={server}
               href={callsHref(activeServer === server ? {} : { server })}
