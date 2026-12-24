@@ -3,10 +3,11 @@
   "private": true,
   "workspaces": ["packages/*"],
   "scripts": {
-    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p packages/dashboard/tsconfig.ui.json",
     "lint": "biome check .",
     "format": "biome format --write .",
-    "test": "bun test"
+    "test": "bun test",
+    "build": "bun run --filter @tracecage/dashboard build"
   },
   "devDependencies": {
     "@biomejs/biome": "1.9.4",
