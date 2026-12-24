@@ -1,0 +1,113 @@
+# TraceCage architecture
+
+TraceCage runs CLI coding agents inside locked-down Docker containers, routes all of
+their MCP traffic through an explicit gateway it controls, and records everything to a
+local SQLite trace store that the dashboard reads live.
+
+## Packages map
+
+| Package | Role |
+| --- | --- |
+| `packages/core` | Config schema (`tracecage.yaml`), `AgentAdapter` contract, sandbox engine (`runSandbox`/`createArgs`, diff parser, egress allowlist), `TraceSink` port (`FileTraceSink`, `SqliteTraceSink`, `CompositeTraceSink`), SQLite `TraceStore` + migrations, redaction rules, OTLP export, `resolveBundleMounts`. |
+| `packages/gateway` | The in-container MCP gateway: `planGateway` (endpoints + injection plan), `buildGatewayBundle` (single-file Node bundle), stdio wrapper and Streamable HTTP/SSE proxies, `Recorder` (JSONL event log), payload redaction/truncation. |
+| `packages/cli` | `tracecage` commands: `init`, `auth`, `run` (single + `--agents` batches via `runBatch`), `dashboard`, `diff`, `doctor`. `runAgent`/`ensureImage`/`authAgent` orchestrate sandbox runs. |
+| `packages/dashboard` | Hono API server (`src/server`), SSE `EventHub`, shared API types, React + Vite UI (`src/ui`), seed script. |
+| `fixtures/` | Deterministic reference MCP servers (`echo`, `fail_tool`, `slow_tool`) over stdio and Streamable HTTP, sample workspace, sample `tracecage.yaml`. |
+| `docker/` | `base` image plus one Dockerfile per agent adapter. |
+
+## Data flow
+
+```mermaid
+flowchart LR
+    CLI["tracecage run"] --> Agent
+    subgraph Sandbox["Docker sandbox (agent container)"]
+        Agent["Agent CLI<br/>non-interactive, --cap-drop ALL"]
+        Agent --> GW["Gateway bundle<br/>stdio wrapper / HTTP proxy"]
+        Auth[("auth volume<br/>tracecage-auth-&lt;id&gt;")]
+        Ws[("workspace volume<br/>(copied in, never bound)")]
+    end
+    GW --> MCP1["stdio MCP server"]
+    GW --> MCP2["HTTP MCP server"]
+    GW -->|mcp-events.jsonl| Out["/tracecage/out"]
+    CLI --> Store[("SQLite trace store<br/>~/.tracecage/tracecage.db")]
+    Out --> Store
+    Store --> API["Hono API + SSE"]
+    API --> UI["React dashboard"]
+```
+
+## Sandbox isolation
+
+`runSandbox` never bind-mounts host paths: the workspace is `docker cp`'d into named
+volumes (`tracecage-base-*` pristine copy, `tracecage-work-*` mutated copy), a differ
+container compares them afterwards and emits a unified diff, so the host tree is provably
+untouched. Auth state lives in a per-agent named volume (`tracecage-auth-<id>`) mounted at
+the adapter's `authMountPath` — nothing else is mounted; no `docker.sock`; the agent runs
+as `node` with `--cap-drop ALL` and `no-new-privileges`. Generated config files and the
+gateway bundle are staged under `/tracecage/inject` and copied in. An optional egress
+allowlist runs a tiny proxy container and points `HTTP(S)_PROXY` at it.
+
+## Gateway tracing and error classes
+
+Every MCP server in `tracecage.yaml` becomes a gateway endpoint: stdio servers are
+spawned through `gateway.mjs stdio`, HTTP/SSE servers are proxied. The gateway wraps the
+agent command (`gateway.mjs exec`), records each JSON-RPC exchange to
+`/tracecage/out/mcp-events.jsonl` (method, tool, args, response, latency), and classifies
+failures: `transport` (connection/spawn failures), `json_rpc` (protocol errors, unknown
+tools, invalid params), `tool` (the tool returned `isError`). Payloads pass through the
+redaction rules engine before being written.
+
+## Storage
+
+`packages/core/src/storage` owns the schema (migration 1): `runs` (status, error class,
+timestamps, `batch_id`), `mcp_invocations`, `run_events` (stdout/stderr/lifecycle),
+`workspace_diffs` (counts + file statuses + unified patch). `TraceStore` exposes typed
+queries plus `getChangesSince(cursor)`; `runs.updated_at` is strictly monotonic (computed
+inside the write statement) so cross-process polling never misses a row. WAL mode +
+`busy_timeout` allow concurrent writers (`tracecage run` and `dashboard` are separate
+processes).
+
+## SSE live updates
+
+The dashboard can't subscribe to in-process events — runs happen in another process — so
+`EventHub` polls `getChangesSince` only while at least one `/api/events` client is
+connected, seeding its cursor from the current max. It emits `run.updated`,
+`invocation.created`, and `run_event.created` with monotonically increasing event ids and
+a 15-second heartbeat.
+
+## Batch comparisons
+
+`tracecage run --agents a,b` goes through `runBatch`: one `batch_id`, one run per agent
+(concurrency-limited), each with its own workspace copy and adapter-specific
+skills/plugins mounts (`resolveBundleMounts`). A failing member is recorded as
+`error`/`container` and doesn't abort the batch. The API groups runs by `batch_id`
+(`GET /api/batches`), and the UI renders a comparison matrix plus a side-by-side
+invocation/diff inspector.
+
+## A run, end to end
+
+```mermaid
+sequenceDiagram
+    participant U as tracecage run
+    participant D as Docker
+    participant A as Agent container
+    participant G as Gateway
+    participant M as MCP servers
+    participant S as SQLite
+    participant W as Dashboard
+
+    U->>D: build image (first run), create volumes
+    U->>D: docker cp workspace -> seed container
+    U->>D: create agent (cap-drop, named volumes only)
+    U->>D: docker cp inject files + gateway bundle
+    D->>A: start -a (no TTY)
+    A->>G: MCP JSON-RPC (stdio / HTTP proxy)
+    G->>M: forward upstream
+    M-->>G: response
+    G-->>A: response
+    G->>G: append mcp-events.jsonl (redacted)
+    A-->>D: exit code
+    D->>D: differ container -> unified diff
+    U->>S: run, invocations, events, diff (SqliteTraceSink)
+    S-->>W: getChangesSince -> SSE run.updated
+    W->>U: live dashboard
+```

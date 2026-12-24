@@ -1,0 +1,17 @@
+{
+  "name": "@tracecage/gateway",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "@tracecage/core": "workspace:*"
+  },
+  "devDependencies": {
+    "zod": "^3.23.8"
+  },
+  "license": "MIT"
+}
