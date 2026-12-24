@@ -1,4 +1,5 @@
-FROM tracecage/base
+ARG BASE_IMAGE=tracecage/base
+FROM ${BASE_IMAGE}
 ARG AGY_BASE=https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.3-6436761342181376
 ARG TARGETARCH=amd64
 USER root

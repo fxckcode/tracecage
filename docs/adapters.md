@@ -34,8 +34,10 @@ docker/<id>/Dockerfile      your agent: FROM tracecage/base, ARG-pinned CLI vers
 
 Rules every image keeps:
 
-- `FROM tracecage/base` and pin the CLI version via a build `ARG` (see `CLAUDE_CODE_VERSION`
-  in `docker/claude/Dockerfile`).
+- Start with `ARG BASE_IMAGE=tracecage/base` and `FROM ${BASE_IMAGE}` so Docker-gated e2e
+  tests can build against a freshly built base tag without mutating canonical `tracecage/base`,
+  and pin the CLI version via a build `ARG` (see `CLAUDE_CODE_VERSION` in
+  `docker/claude/Dockerfile`).
 - End as `USER node`; the sandbox runs unprivileged with `--cap-drop ALL` and
   `--security-opt no-new-privileges`.
 - Pre-create the auth directory with node ownership so a fresh named volume inherits it
@@ -111,12 +113,15 @@ reference fixtures (`fixtures/README.md`): deterministic `echo` / `fail_tool` /
 
 ## Docker-gated e2e
 
-`TRACECAGE_DOCKER_TESTS=1` enables the real end-to-end pass: the actual CLI image driven
-by a scripted fake model API calls `echo` over both transports through the gateway (see
-`test/e2e-*.test.ts` and `test/e2e-scenario.ts` for the pattern — an adapter decorator
-that points the model base URL at a local scripted server). Provide `liveScenario` in the
-contract options to include your adapter; some CLIs can't be scripted (agy talks only to
-its real backend — see `test/e2e-agy.test.ts` for the config-list alternative).
+`TRACECAGE_DOCKER_TESTS=1` enables the real end-to-end pass: fresh uniquely tagged `base`
+and adapter images are built from the current checkout, the actual CLI driven by a scripted
+fake model API calls `echo` over both transports through the gateway, and traces are verified
+in SQLite (see `test/e2e-*.test.ts` and `test/e2e-scenario.ts` for the pattern — an adapter
+decorator that points the model base URL at a local scripted server). Provide `liveScenario`
+in the contract options to include your adapter; some CLIs can't be scripted (agy talks only
+to its real backend — see `test/e2e-agy.test.ts` for the `agy mcp list` + in-container
+gateway probe alternative, and [docs/adapters-verification.md](adapters-verification.md) for
+the per-criterion status matrix).
 
 ## PR checklist
 
