@@ -149,13 +149,39 @@ export interface AddEventInput {
   data?: unknown;
 }
 
+export interface RunAnchor {
+  startedAt: number;
+  id: string;
+}
+
 export interface ListRunsOptions {
   agent?: string;
   status?: RunStatus;
   scenario?: string;
   batchId?: string;
+  /** Case-insensitive text matched against run id, scenario name, and agent. */
+  search?: string;
+  /**
+   * Inclusive upper bound on `(startedAt, id)` in `started_at DESC, id DESC` order,
+   * keeping paginated views pinned while newer runs arrive.
+   */
+  before?: RunAnchor;
   limit?: number;
   offset?: number;
+}
+
+export interface RunSearchResult {
+  runs: Run[];
+  total: number;
+}
+
+/** Lightweight history-wide counts and latest agent runs for navigation, without percentiles. */
+export interface HistoryOverview {
+  runCount: number;
+  toolCallCount: number;
+  servers: { server: string; calls: number; errors: number }[];
+  /** Most recent run of every agent across the whole history, alphabetical by agent. */
+  agents: Run[];
 }
 
 export interface SearchInvocationsOptions {
@@ -302,26 +328,63 @@ const MIGRATIONS: Migration[] = [
       );
     `,
   },
+  {
+    version: 2,
+    name: "pagination_and_stats_indexes",
+    sql: `
+      CREATE INDEX idx_runs_started_at ON runs (started_at DESC, id DESC, agent, status);
+      CREATE INDEX idx_runs_agent_started ON runs (agent, started_at DESC, id DESC);
+      CREATE INDEX idx_runs_status_started ON runs (status, started_at DESC, id DESC);
+      CREATE INDEX idx_mcp_invocations_created ON mcp_invocations (created_at DESC, id DESC);
+      CREATE INDEX idx_mcp_invocations_method_created ON mcp_invocations (method, created_at DESC, id DESC, status);
+      CREATE INDEX idx_mcp_invocations_server_method_created ON mcp_invocations (server_name, method, created_at DESC, id DESC);
+      CREATE INDEX idx_mcp_invocations_run_stats ON mcp_invocations (run_id, method, server_name, tool_name, status, latency_ms);
+      CREATE INDEX idx_mcp_invocations_server_method_status ON mcp_invocations (server_name, method, status);
+      CREATE INDEX idx_mcp_invocations_method_tool_latency ON mcp_invocations (method, server_name, tool_name, latency_ms, status);
+      CREATE INDEX idx_mcp_invocations_method_latency ON mcp_invocations (method, latency_ms, status);
+    `,
+  },
 ];
 
 // ---------- row mapping ----------
 
-interface CallRow {
-  server: string;
-  tool: string | null;
-  agent: string;
+interface SummaryRow {
+  run_id?: string;
+  tool_name: string | null;
+  latency_ms: number;
   status: string;
-  ms: number;
 }
 
-/** `rows` must be sorted by latency; the percentile matches {@link TraceStore.getRunSummary}. */
-function latencyStats(rows: CallRow[]): LatencyStats {
+/** Exact nearest-rank p95 over a sorted ascending array of latencies. */
+function sortedP95(sorted: ArrayLike<number>): number | null {
+  const n = sorted.length;
+  return n > 0 ? (sorted[Math.ceil(0.95 * n) - 1] ?? null) : null;
+}
+
+function escapeLike(value: string): string {
+  return `%${value.replace(/[\\%_]/g, "\\$&")}%`;
+}
+
+function buildRunSummary(run: Run | null, rows: readonly SummaryRow[]): RunSummary {
   const n = rows.length;
+  let errorCount = 0;
+  let sum = 0;
+  const tools = new Set<string>();
+  for (const row of rows) {
+    sum += row.latency_ms;
+    if (row.status === "error") errorCount += 1;
+    if (row.tool_name !== null) tools.add(row.tool_name);
+  }
   return {
-    calls: n,
-    errors: rows.filter((r) => r.status === "error").length,
-    avgLatencyMs: n > 0 ? rows.reduce((sum, r) => sum + r.ms, 0) / n : null,
-    p95LatencyMs: rows[Math.ceil(0.95 * n) - 1]?.ms ?? null,
+    invocationCount: n,
+    errorCount,
+    toolsInvoked: [...tools],
+    avgLatencyMs: n > 0 ? sum / n : null,
+    p95LatencyMs: n > 0 ? (rows[Math.ceil(0.95 * n) - 1]?.latency_ms ?? null) : null,
+    durationMs:
+      run?.finishedAt !== null && run?.finishedAt !== undefined && run
+        ? run.finishedAt - run.startedAt
+        : null,
   };
 }
 
@@ -488,7 +551,7 @@ export class TraceStore {
     return row ? toRun(row as Record<string, unknown>) : null;
   }
 
-  listRuns(options: ListRunsOptions = {}): Run[] {
+  private runsWhere(options: ListRunsOptions): { clause: string; params: (string | number)[] } {
     const where: string[] = [];
     const params: (string | number)[] = [];
     if (options.agent !== undefined) {
@@ -508,10 +571,78 @@ export class TraceStore {
       where.push("batch_id = ?");
       params.push(options.batchId);
     }
-    const sql = `SELECT * FROM runs${where.length ? ` WHERE ${where.join(" AND ")}` : ""}
-      ORDER BY started_at DESC, id DESC LIMIT ? OFFSET ?`;
+    const search = options.search?.trim();
+    if (search) {
+      const fields = ["id", "scenario_name", "agent"];
+      where.push(`(${fields.map((f) => `${f} LIKE ? ESCAPE '\\'`).join(" OR ")})`);
+      const pattern = escapeLike(search);
+      params.push(pattern, pattern, pattern);
+    }
+    if (options.before !== undefined) {
+      where.push("(started_at < ? OR (started_at = ? AND id <= ?))");
+      params.push(options.before.startedAt, options.before.startedAt, options.before.id);
+    }
+    return {
+      clause: where.length ? ` WHERE ${where.join(" AND ")}` : "",
+      params,
+    };
+  }
+
+  listRuns(options: ListRunsOptions = {}): Run[] {
+    const { clause, params } = this.runsWhere(options);
+    const sql = `SELECT * FROM runs${clause} ORDER BY started_at DESC, id DESC LIMIT ? OFFSET ?`;
     const rows = this.stmt(sql).all(...params, options.limit ?? 100, options.offset ?? 0);
     return (rows as Record<string, unknown>[]).map(toRun);
+  }
+
+  /** Runs matching filters, newest first, with the unpaginated total. */
+  searchRuns(options: ListRunsOptions = {}): RunSearchResult {
+    const { clause, params } = this.runsWhere(options);
+    const { total } = this.stmt(`SELECT COUNT(*) AS total FROM runs${clause}`).get(...params) as {
+      total: number;
+    };
+    if (total === 0) return { runs: [], total: 0 };
+    const rows = this.stmt(
+      `SELECT * FROM runs${clause} ORDER BY started_at DESC, id DESC LIMIT ? OFFSET ?`,
+    ).all(...params, options.limit ?? 50, options.offset ?? 0);
+    return {
+      runs: (rows as Record<string, unknown>[]).map(toRun),
+      total,
+    };
+  }
+
+  /** Most recent run of each agent across the whole history, alphabetical by agent. */
+  listLatestRunsByAgent(): Run[] {
+    const agents = this.stmt("SELECT DISTINCT agent FROM runs ORDER BY agent").all() as {
+      agent: string;
+    }[];
+    const latestStmt = this.stmt(
+      "SELECT * FROM runs WHERE agent = ? ORDER BY started_at DESC, id DESC LIMIT 1",
+    );
+    const out: Run[] = [];
+    for (const { agent } of agents) {
+      const row = latestStmt.get(agent);
+      if (row) out.push(toRun(row as Record<string, unknown>));
+    }
+    return out;
+  }
+
+  /** Lightweight history-wide counts and latest agent runs without percentile scans. */
+  getOverview(): HistoryOverview {
+    const { n: runCount } = this.stmt("SELECT COUNT(*) AS n FROM runs").get() as { n: number };
+    const servers = this.stmt(
+      `SELECT server_name AS server, SUM(method = 'tools/call') AS calls,
+              SUM(method = 'tools/call' AND status = 'error') AS errors
+         FROM mcp_invocations GROUP BY server_name ORDER BY server_name`,
+    ).all() as HistoryOverview["servers"];
+    let toolCallCount = 0;
+    for (const s of servers) toolCallCount += s.calls;
+    return {
+      runCount,
+      toolCallCount,
+      servers,
+      agents: this.listLatestRunsByAgent(),
+    };
   }
 
   recordInvocation(input: RecordInvocationInput): McpInvocation {
@@ -587,21 +718,59 @@ export class TraceStore {
       params.push(value);
     }
     const search = options.search?.trim();
+    const limit = options.limit ?? 50;
+    const offset = options.offset ?? 0;
+
     if (search) {
       const fields = ["i.tool_name", "i.args_json", "i.response_json", "i.error_message"];
       where.push(`(${fields.map((f) => `${f} LIKE ? ESCAPE '\\'`).join(" OR ")})`);
-      const pattern = `%${search.replace(/[\\%_]/g, "\\$&")}%`;
+      const pattern = escapeLike(search);
       params.push(...fields.map(() => pattern));
+
+      // Single sequential table scan (NOT INDEXED avoids tens of thousands of random heap lookups
+      // when SQLite otherwise drives through idx_mcp_invocations_method_created to check payloads).
+      const matches = this.stmt(
+        `SELECT i.id, i.created_at FROM mcp_invocations i NOT INDEXED WHERE ${where.join(" AND ")}`,
+      ).values(...params) as [number, number][];
+      const total = matches.length;
+      if (total === 0) return { total: 0, invocations: [] };
+      matches.sort((a, b) => b[1] - a[1] || b[0] - a[0]);
+      const pageIds = matches.slice(offset, offset + limit).map((m) => m[0]);
+      if (pageIds.length === 0) return { total, invocations: [] };
+      const placeholders = pageIds.map(() => "?").join(",");
+      const stmt = this.db.prepare(
+        `SELECT i.*, r.agent, r.scenario_name
+           FROM mcp_invocations i JOIN runs r ON r.id = i.run_id
+          WHERE i.id IN (${placeholders})
+          ORDER BY i.created_at DESC, i.id DESC`,
+      );
+      try {
+        const rows = stmt.all(...pageIds) as Record<string, unknown>[];
+        return {
+          total,
+          invocations: rows.map((row) => ({
+            ...toInvocation(row),
+            agent: row.agent as string,
+            scenarioName: row.scenario_name as string,
+          })),
+        };
+      } finally {
+        stmt.finalize();
+      }
     }
-    const from = `FROM mcp_invocations i JOIN runs r ON r.id = i.run_id
-      ${where.length ? `WHERE ${where.join(" AND ")}` : ""}`;
-    const { total } = this.stmt(`SELECT COUNT(*) AS total ${from}`).get(...params) as {
-      total: number;
-    };
+
+    const whereClause = where.length ? `WHERE ${where.join(" AND ")}` : "";
+    // COUNT(*) avoids joining `runs`: run_id is a NOT NULL FK and no filter reads `runs`.
+    const { total } = this.stmt(
+      `SELECT COUNT(*) AS total FROM mcp_invocations i ${whereClause}`,
+    ).get(...params) as { total: number };
+    if (total === 0) return { total: 0, invocations: [] };
     const rows = this.stmt(
-      `SELECT i.*, r.agent, r.scenario_name ${from}
+      `SELECT i.*, r.agent, r.scenario_name
+         FROM mcp_invocations i JOIN runs r ON r.id = i.run_id
+         ${whereClause}
         ORDER BY i.created_at DESC, i.id DESC LIMIT ? OFFSET ?`,
-    ).all(...params, options.limit ?? 50, options.offset ?? 0) as Record<string, unknown>[];
+    ).all(...params, limit, offset) as Record<string, unknown>[];
     return {
       total,
       invocations: rows.map((row) => ({
@@ -629,36 +798,208 @@ export class TraceStore {
       runs[status] += n;
     }
 
-    // Servers come from every method: one that was only listed is still in use.
+    const dayList = [...days].map(([day, entry]) => ({ day, ...entry }));
+
+    if (since <= 0) {
+      // Unbounded history: use covering indexes directly so JSON payloads are never read.
+      const servers = this.stmt(
+        `SELECT server_name AS server, SUM(method = 'tools/call') AS calls,
+                SUM(method = 'tools/call' AND status = 'error') AS errors
+           FROM mcp_invocations GROUP BY server_name ORDER BY server_name`,
+      ).all() as TraceStats["servers"];
+
+      const overall = this.stmt(
+        `SELECT COUNT(*) AS calls, COALESCE(SUM(status = 'error'), 0) AS errors,
+                AVG(latency_ms) AS avgLatencyMs
+           FROM mcp_invocations WHERE method = 'tools/call'`,
+      ).get() as { calls: number; errors: number; avgLatencyMs: number | null };
+
+      let overallP95: number | null = null;
+      if (overall.calls > 0) {
+        const descOffset = overall.calls - Math.ceil(0.95 * overall.calls);
+        overallP95 =
+          (
+            this.stmt(
+              `SELECT latency_ms FROM mcp_invocations
+                WHERE method = 'tools/call' ORDER BY latency_ms DESC LIMIT 1 OFFSET ?`,
+            ).get(descOffset) as { latency_ms: number } | null
+          )?.latency_ms ?? null;
+      }
+
+      const rawTools = this.stmt(
+        `SELECT server_name AS server, tool_name AS tool, COUNT(*) AS calls,
+                COALESCE(SUM(status = 'error'), 0) AS errors, AVG(latency_ms) AS avgLatencyMs
+           FROM mcp_invocations WHERE method = 'tools/call'
+          GROUP BY server_name, tool_name`,
+      ).all() as {
+        server: string;
+        tool: string | null;
+        calls: number;
+        errors: number;
+        avgLatencyMs: number | null;
+      }[];
+      const toolP95Stmt = this.stmt(
+        `SELECT latency_ms FROM mcp_invocations
+          WHERE method = 'tools/call' AND server_name = ? AND tool_name IS ?
+          ORDER BY latency_ms DESC LIMIT 1 OFFSET ?`,
+      );
+      const tools = rawTools
+        .map((t) => {
+          const descOffset = t.calls - Math.ceil(0.95 * t.calls);
+          const p95 =
+            (toolP95Stmt.get(t.server, t.tool, descOffset) as { latency_ms: number } | null)
+              ?.latency_ms ?? null;
+          return {
+            server: t.server,
+            tool: t.tool ?? "",
+            calls: t.calls,
+            errors: t.errors,
+            avgLatencyMs: t.avgLatencyMs,
+            p95LatencyMs: p95,
+          };
+        })
+        .sort((a, b) => b.calls - a.calls || a.tool.localeCompare(b.tool));
+
+      const rawAgents = this.stmt(
+        `SELECT r.agent, COUNT(*) AS calls, COALESCE(SUM(i.status = 'error'), 0) AS errors,
+                AVG(i.latency_ms) AS avgLatencyMs
+           FROM runs r CROSS JOIN mcp_invocations i ON i.run_id = r.id
+          WHERE i.method = 'tools/call'
+          GROUP BY r.agent ORDER BY r.agent`,
+      ).all() as {
+        agent: string;
+        calls: number;
+        errors: number;
+        avgLatencyMs: number | null;
+      }[];
+      const agentLatStmt = this.stmt(
+        `SELECT i.latency_ms FROM runs r CROSS JOIN mcp_invocations i ON i.run_id = r.id
+          WHERE r.agent = ? AND i.method = 'tools/call'`,
+      );
+      const agents = rawAgents.map((a) => {
+        const vals = agentLatStmt.values(a.agent) as [number][];
+        const latencies = new Float64Array(vals.length);
+        for (let i = 0; i < vals.length; i++) latencies[i] = vals[i]?.[0] ?? 0;
+        latencies.sort();
+        return {
+          agent: a.agent,
+          calls: a.calls,
+          errors: a.errors,
+          avgLatencyMs: a.avgLatencyMs,
+          p95LatencyMs: sortedP95(latencies),
+        };
+      });
+
+      return {
+        runs,
+        calls: {
+          calls: overall.calls,
+          errors: overall.errors,
+          avgLatencyMs: overall.avgLatencyMs,
+          p95LatencyMs: overallP95,
+        },
+        tools,
+        servers,
+        agents,
+        days: dayList,
+      };
+    }
+
+    // Time-bounded range: drive from idx_runs_started_at into the covering invocation index.
     const servers = this.stmt(
       `SELECT i.server_name AS server, SUM(i.method = 'tools/call') AS calls,
               SUM(i.method = 'tools/call' AND i.status = 'error') AS errors
-         FROM mcp_invocations i JOIN runs r ON r.id = i.run_id
+         FROM runs r CROSS JOIN mcp_invocations i ON i.run_id = r.id
         WHERE r.started_at >= ? GROUP BY i.server_name ORDER BY i.server_name`,
     ).all(since) as TraceStats["servers"];
 
-    const calls = this.stmt(
-      `SELECT i.server_name AS server, i.tool_name AS tool, r.agent, i.status, i.latency_ms AS ms
-         FROM mcp_invocations i JOIN runs r ON r.id = i.run_id
-        WHERE r.started_at >= ? AND i.method = 'tools/call' ORDER BY i.latency_ms`,
-    ).all(since) as CallRow[];
-    const byTool = Map.groupBy(calls, (c) => JSON.stringify([c.server, c.tool]));
-    const byAgent = Map.groupBy(calls, (c) => c.agent);
+    const rows = this.stmt(
+      `SELECT i.server_name, i.tool_name, r.agent, i.status, i.latency_ms
+         FROM runs r CROSS JOIN mcp_invocations i ON i.run_id = r.id
+        WHERE r.started_at >= ? AND i.method = 'tools/call'`,
+    ).values(since) as [string, string | null, string, string, number][];
+
+    const allLatencies = new Float64Array(rows.length);
+    let allErrors = 0;
+    let allSum = 0;
+    const byTool = new Map<
+      string,
+      { server: string; tool: string; errors: number; sum: number; ms: number[] }
+    >();
+    const byAgent = new Map<string, { errors: number; sum: number; ms: number[] }>();
+
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      if (!row) continue;
+      const [server, rawTool, agent, status, ms] = row;
+      const tool = rawTool ?? "";
+      const isErr = status === "error" ? 1 : 0;
+      allLatencies[i] = ms;
+      allErrors += isErr;
+      allSum += ms;
+
+      const tk = `${server}\0${tool}`;
+      let tb = byTool.get(tk);
+      if (!tb) {
+        tb = { server, tool, errors: 0, sum: 0, ms: [] };
+        byTool.set(tk, tb);
+      }
+      tb.errors += isErr;
+      tb.sum += ms;
+      tb.ms.push(ms);
+
+      let ab = byAgent.get(agent);
+      if (!ab) {
+        ab = { errors: 0, sum: 0, ms: [] };
+        byAgent.set(agent, ab);
+      }
+      ab.errors += isErr;
+      ab.sum += ms;
+      ab.ms.push(ms);
+    }
+
+    allLatencies.sort();
+    const tools = [...byTool.values()]
+      .map((tb) => {
+        tb.ms.sort((a, b) => a - b);
+        const n = tb.ms.length;
+        return {
+          server: tb.server,
+          tool: tb.tool,
+          calls: n,
+          errors: tb.errors,
+          avgLatencyMs: n > 0 ? tb.sum / n : null,
+          p95LatencyMs: sortedP95(tb.ms),
+        };
+      })
+      .sort((a, b) => b.calls - a.calls || a.tool.localeCompare(b.tool));
+
+    const agents = [...byAgent]
+      .map(([agent, ab]) => {
+        ab.ms.sort((a, b) => a - b);
+        const n = ab.ms.length;
+        return {
+          agent,
+          calls: n,
+          errors: ab.errors,
+          avgLatencyMs: n > 0 ? ab.sum / n : null,
+          p95LatencyMs: sortedP95(ab.ms),
+        };
+      })
+      .sort((a, b) => a.agent.localeCompare(b.agent));
+
     return {
       runs,
-      calls: latencyStats(calls),
-      tools: [...byTool.values()]
-        .map((rows) => ({
-          server: rows[0]?.server ?? "",
-          tool: rows[0]?.tool ?? "",
-          ...latencyStats(rows),
-        }))
-        .sort((a, b) => b.calls - a.calls || a.tool.localeCompare(b.tool)),
+      calls: {
+        calls: rows.length,
+        errors: allErrors,
+        avgLatencyMs: rows.length > 0 ? allSum / rows.length : null,
+        p95LatencyMs: sortedP95(allLatencies),
+      },
+      tools,
       servers,
-      agents: [...byAgent]
-        .map(([agent, rows]) => ({ agent, ...latencyStats(rows) }))
-        .sort((a, b) => a.agent.localeCompare(b.agent)),
-      days: [...days].map(([day, entry]) => ({ day, ...entry })),
+      agents,
+      days: dayList,
     };
   }
 
@@ -750,22 +1091,59 @@ export class TraceStore {
 
   getRunSummary(runId: string): RunSummary {
     const run = this.getRun(runId);
-    const invocations = this.listInvocations(runId);
-    const latencies = invocations.map((i) => i.latencyMs).sort((a, b) => a - b);
-    const n = latencies.length;
-    const p95 = n > 0 ? (latencies[Math.ceil(0.95 * n) - 1] ?? null) : null;
-    const avg = n > 0 ? latencies.reduce((a, b) => a + b, 0) / n : null;
-    return {
-      invocationCount: invocations.length,
-      errorCount: invocations.filter((i) => i.status === "error").length,
-      toolsInvoked: [...new Set(invocations.map((i) => i.toolName).filter((t) => t !== null))],
-      avgLatencyMs: avg,
-      p95LatencyMs: p95,
-      durationMs:
-        run?.finishedAt !== null && run?.finishedAt !== undefined && run
-          ? run.finishedAt - run.startedAt
-          : null,
-    };
+    const rows = this.stmt(
+      "SELECT tool_name, latency_ms, status FROM mcp_invocations WHERE run_id = ? ORDER BY latency_ms",
+    ).all(runId) as SummaryRow[];
+    return buildRunSummary(run, rows);
+  }
+
+  /** Batched summaries for a list of runs using the covering stats index (avoids N+1 queries). */
+  getRunSummaries(runs: readonly Run[]): Map<string, RunSummary> {
+    const out = new Map<string, RunSummary>();
+    if (runs.length === 0) return out;
+    const byRun = new Map<string, SummaryRow[]>();
+    const chunkSize = 500;
+    for (let i = 0; i < runs.length; i += chunkSize) {
+      const slice = runs.slice(i, i + chunkSize);
+      const placeholders = slice.map(() => "?").join(",");
+      const stmt = this.db.prepare(
+        `SELECT run_id, tool_name, latency_ms, status
+           FROM mcp_invocations
+          WHERE run_id IN (${placeholders})
+          ORDER BY run_id, latency_ms`,
+      );
+      try {
+        const rows = stmt.all(...slice.map((r) => r.id)) as (SummaryRow & { run_id: string })[];
+        for (const row of rows) {
+          let list = byRun.get(row.run_id);
+          if (!list) {
+            list = [];
+            byRun.set(row.run_id, list);
+          }
+          list.push(row);
+        }
+      } finally {
+        stmt.finalize();
+      }
+    }
+    for (const run of runs) {
+      out.set(run.id, buildRunSummary(run, byRun.get(run.id) ?? []));
+    }
+    return out;
+  }
+
+  /** Latest change-stream positions in O(1) via primary key and updated_at indexes. */
+  getLatestCursor(): ChangeCursor {
+    const runsUpdatedAt = (
+      this.stmt("SELECT COALESCE(MAX(updated_at), 0) AS v FROM runs").get() as { v: number }
+    ).v;
+    const invocationId = (
+      this.stmt("SELECT COALESCE(MAX(id), 0) AS v FROM mcp_invocations").get() as { v: number }
+    ).v;
+    const eventId = (
+      this.stmt("SELECT COALESCE(MAX(id), 0) AS v FROM run_events").get() as { v: number }
+    ).v;
+    return { runsUpdatedAt, invocationId, eventId };
   }
 
   getChangesSince(cursor: ChangeCursor): Changes {

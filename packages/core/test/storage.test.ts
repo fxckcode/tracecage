@@ -1,4 +1,4 @@
-import type { Database } from "bun:sqlite";
+import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -89,7 +89,7 @@ describe("openTraceStore", () => {
     const second = open({ dbPath });
     const db = (second as unknown as { db: Database }).db;
     expect((db.query("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(
-      1,
+      2,
     );
     const tables = (
       db.query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as {
@@ -100,6 +100,104 @@ describe("openTraceStore", () => {
       expect(tables).toContain(t);
     }
     expect(second.listRuns()).toHaveLength(1);
+  });
+
+  test("migrates an existing v1 database without losing data", () => {
+    const dbPath = join(tempDir(), "v1.db");
+    const raw = new Database(dbPath);
+    raw.run(`
+      CREATE TABLE runs (
+        id TEXT PRIMARY KEY,
+        batch_id TEXT,
+        agent TEXT NOT NULL,
+        agent_version TEXT,
+        scenario_name TEXT NOT NULL,
+        prompt TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('running','success','error','no_mcp_called')),
+        error_class TEXT CHECK (error_class IN ('transport','json_rpc','tool','container')),
+        error_message TEXT,
+        started_at INTEGER NOT NULL,
+        finished_at INTEGER,
+        updated_at INTEGER NOT NULL,
+        exit_code INTEGER,
+        workspace_src TEXT NOT NULL
+      );
+      CREATE INDEX idx_runs_batch_id ON runs (batch_id);
+      CREATE INDEX idx_runs_status ON runs (status);
+      CREATE INDEX idx_runs_agent ON runs (agent);
+      CREATE INDEX idx_runs_scenario_name ON runs (scenario_name);
+      CREATE INDEX idx_runs_updated_at ON runs (updated_at);
+      CREATE TABLE mcp_invocations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+        server_name TEXT NOT NULL,
+        transport TEXT NOT NULL CHECK (transport IN ('stdio','streamable_http','sse')),
+        method TEXT NOT NULL,
+        tool_name TEXT,
+        args_json TEXT,
+        response_json TEXT,
+        latency_ms REAL NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('ok','error')),
+        error_class TEXT CHECK (error_class IN ('transport','json_rpc','tool')),
+        error_message TEXT,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX idx_mcp_invocations_run ON mcp_invocations (run_id, created_at);
+      CREATE TABLE run_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+        type TEXT NOT NULL,
+        message TEXT,
+        data_json TEXT,
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX idx_run_events_run ON run_events (run_id, id);
+      CREATE TABLE workspace_diffs (
+        run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+        files_added INTEGER NOT NULL,
+        files_modified INTEGER NOT NULL,
+        files_deleted INTEGER NOT NULL,
+        files_json TEXT NOT NULL,
+        patch TEXT,
+        created_at INTEGER NOT NULL
+      );
+      PRAGMA user_version = 1;
+    `);
+    const insertRun = raw.prepare(
+      `INSERT INTO runs (id, batch_id, agent, agent_version, scenario_name, prompt, status,
+         started_at, finished_at, updated_at, exit_code, workspace_src)
+       VALUES (?, NULL, ?, '1.0', ?, 'prompt', 'success', ?, ?, ?, 0, '/w')`,
+    );
+    insertRun.run("legacy-run-1", "legacy-agent", "old-scenario", 1000, 2000, 2000);
+    insertRun.finalize();
+    const insertInv = raw.prepare(
+      `INSERT INTO mcp_invocations (run_id, server_name, transport, method, tool_name,
+         args_json, response_json, latency_ms, status, created_at)
+       VALUES ('legacy-run-1', 'ref', 'stdio', 'tools/call', 'echo', '{"a":1}', '{"ok":true}', 12, 'ok', 1500)`,
+    );
+    insertInv.run();
+    insertInv.finalize();
+    raw.close();
+
+    const migrated = open({ dbPath });
+    const db = (migrated as unknown as { db: Database }).db;
+    expect((db.query("PRAGMA user_version").get() as { user_version: number }).user_version).toBe(
+      2,
+    );
+    const indexes = (
+      db.query("SELECT name FROM sqlite_master WHERE type = 'index'").all() as { name: string }[]
+    ).map((r) => r.name);
+    expect(indexes).toContain("idx_runs_started_at");
+    expect(indexes).toContain("idx_runs_agent_started");
+    expect(indexes).toContain("idx_mcp_invocations_method_created");
+    expect(indexes).toContain("idx_mcp_invocations_run_stats");
+
+    const searched = migrated.searchRuns({ search: "old-scenario" });
+    expect(searched.total).toBe(1);
+    expect(searched.runs[0]?.id).toBe("legacy-run-1");
+    expect(migrated.getOverview().agents.map((a) => a.agent)).toEqual(["legacy-agent"]);
+    expect(migrated.getRunSummaries(searched.runs).get("legacy-run-1")?.invocationCount).toBe(1);
+    expect(migrated.getStats().calls.calls).toBe(1);
   });
 });
 
@@ -151,6 +249,157 @@ describe("runs", () => {
     expect(store.listRuns({ limit: 2 })).toHaveLength(2);
     expect(store.listRuns({ limit: 2, offset: 2 })).toHaveLength(1);
     expect(() => store.listRuns({ status: "bogus" as never })).toThrow(/Invalid/);
+  });
+
+  test("searchRuns supports text search, total counts, and snapshot anchor", () => {
+    const store = open({ dbPath: ":memory:" });
+    const r1 = store.createRun({
+      ...RUN_INPUT,
+      id: "claude-01",
+      agent: "claude",
+      scenarioName: "alpha_100%",
+      startedAt: 1000,
+    });
+    const r2 = store.createRun({
+      ...RUN_INPUT,
+      id: "codex-02",
+      agent: "codex",
+      scenarioName: "beta-test",
+      startedAt: 2000,
+    });
+    const r3 = store.createRun({
+      ...RUN_INPUT,
+      id: "opencode-03",
+      agent: "opencode",
+      scenarioName: "gamma-run",
+      startedAt: 3000,
+    });
+    store.finishRun(r2.id, { status: "error", errorClass: "tool" });
+
+    // Full pagination and total
+    const page1 = store.searchRuns({ limit: 2, offset: 0 });
+    expect(page1.total).toBe(3);
+    expect(page1.runs.map((r) => r.id)).toEqual([r3.id, r2.id]);
+    const page2 = store.searchRuns({ limit: 2, offset: 2 });
+    expect(page2.total).toBe(3);
+    expect(page2.runs.map((r) => r.id)).toEqual([r1.id]);
+
+    // Case-insensitive search across id, scenarioName, agent with wildcard escaping
+    expect(store.searchRuns({ search: "ALPHA_100%" }).runs.map((r) => r.id)).toEqual([r1.id]);
+    expect(store.searchRuns({ search: "codex-02" }).runs.map((r) => r.id)).toEqual([r2.id]);
+    expect(store.searchRuns({ search: "OPENCODE" }).runs.map((r) => r.id)).toEqual([r3.id]);
+    expect(store.searchRuns({ search: "  " }).total).toBe(3);
+
+    // Anchor excludes newer runs created after the snapshot
+    const r4 = store.createRun({
+      ...RUN_INPUT,
+      id: "claude-04",
+      agent: "claude",
+      scenarioName: "newest",
+      startedAt: 4000,
+    });
+    const anchored = store.searchRuns({
+      limit: 2,
+      offset: 2,
+      before: { startedAt: r3.startedAt, id: r3.id },
+    });
+    expect(anchored.total).toBe(3);
+    expect(anchored.runs.map((r) => r.id)).toEqual([r1.id]);
+    expect(store.searchRuns({ limit: 2 }).runs[0]?.id).toBe(r4.id);
+  });
+
+  test("listLatestRunsByAgent and getOverview cover whole history beyond 100 runs", () => {
+    const store = open({ dbPath: ":memory:" });
+    const legacy = store.createRun({
+      ...RUN_INPUT,
+      id: "legacy-0",
+      agent: "legacy-agent",
+      scenarioName: "ancient",
+      startedAt: 100,
+    });
+    store.finishRun(legacy.id, { status: "success" });
+
+    for (let i = 1; i <= 105; i++) {
+      const r = store.createRun({
+        ...RUN_INPUT,
+        id: `claude-${i}`,
+        agent: "claude",
+        startedAt: 100 + i,
+      });
+      if (i === 105) {
+        store.recordInvocation({
+          runId: r.id,
+          serverName: "ref",
+          transport: "stdio",
+          method: "tools/call",
+          toolName: "echo",
+          latencyMs: 5,
+          status: "ok",
+        });
+      }
+    }
+
+    const agents = store.listLatestRunsByAgent();
+    expect(agents.map((r) => [r.agent, r.id])).toEqual([
+      ["claude", "claude-105"],
+      ["legacy-agent", "legacy-0"],
+    ]);
+
+    const overview = store.getOverview();
+    expect(overview.runCount).toBe(106);
+    expect(overview.toolCallCount).toBe(1);
+    expect(overview.servers).toEqual([{ server: "ref", calls: 1, errors: 0 }]);
+    expect(overview.agents.map((r) => r.agent)).toEqual(["claude", "legacy-agent"]);
+  });
+
+  test("getRunSummaries batches summaries identically to getRunSummary", () => {
+    const store = open({ dbPath: ":memory:" });
+    const r1 = store.createRun({ ...RUN_INPUT, startedAt: 1000 });
+    const r2 = store.createRun({ ...RUN_INPUT, startedAt: 2000 });
+    for (const ms of [10, 30, 20]) {
+      store.recordInvocation({
+        runId: r1.id,
+        serverName: "ref",
+        transport: "stdio",
+        method: "tools/call",
+        toolName: ms === 30 ? "fail_tool" : "echo",
+        latencyMs: ms,
+        status: ms === 30 ? "error" : "ok",
+        errorClass: ms === 30 ? "tool" : undefined,
+      });
+    }
+    store.finishRun(r1.id, { status: "error", errorClass: "tool", finishedAt: 1500 });
+
+    const finishedR1 = store.getRun(r1.id);
+    const openR2 = store.getRun(r2.id);
+    if (!finishedR1 || !openR2) throw new Error("missing runs");
+    const batched = store.getRunSummaries([finishedR1, openR2]);
+    expect(batched.get(r1.id)).toEqual(store.getRunSummary(r1.id));
+    expect(batched.get(r2.id)).toEqual(store.getRunSummary(r2.id));
+    expect(store.getRunSummaries([])).toEqual(new Map());
+  });
+
+  test("getLatestCursor returns max positions even beyond 1000 rows", () => {
+    const store = open({ dbPath: ":memory:" });
+    expect(store.getLatestCursor()).toEqual({ runsUpdatedAt: 0, invocationId: 0, eventId: 0 });
+    const run = store.createRun(RUN_INPUT);
+    const inv = store.recordInvocation({
+      runId: run.id,
+      serverName: "ref",
+      transport: "stdio",
+      method: "tools/call",
+      toolName: "echo",
+      latencyMs: 1,
+      status: "ok",
+    });
+    const ev = store.addEvent({ runId: run.id, type: "info" });
+    const updatedRun = store.getRun(run.id);
+    if (!updatedRun) throw new Error("missing run");
+    expect(store.getLatestCursor()).toEqual({
+      runsUpdatedAt: updatedRun.updatedAt,
+      invocationId: inv.id,
+      eventId: ev.id,
+    });
   });
 });
 
