@@ -13,14 +13,14 @@ const stdioServerSchema = z.object({
   transport: z.literal("stdio"),
   command: z.string().min(1),
   args: z.array(z.string()).default([]),
-  env: z.record(z.string()).optional(),
+  env: z.record(z.string(), z.string()).optional(),
 });
 
 const httpServerSchema = z.object({
   name: z.string().regex(serverNamePattern, "must match /^[a-z0-9][a-z0-9_-]*$/"),
   transport: z.enum(["streamable_http", "sse"]),
   url: z.string().url(),
-  headers: z.record(z.string()).optional(),
+  headers: z.record(z.string(), z.string()).optional(),
 });
 
 export const mcpServerSchema = z.discriminatedUnion("transport", [
@@ -63,7 +63,7 @@ const networkSchema = z
   .strict();
 
 const otelSchema = z
-  .object({ endpoint: z.string().url(), headers: z.record(z.string()).optional() })
+  .object({ endpoint: z.string().url(), headers: z.record(z.string(), z.string()).optional() })
   .strict();
 
 export const traceCageConfigSchema = z
@@ -87,8 +87,8 @@ export const traceCageConfigSchema = z
       }),
     skills: z.array(namedPathSchema).default([]),
     plugins: z.array(namedPathSchema).default([]),
-    redaction: redactionSchema.default({}),
-    network: networkSchema.default({}),
+    redaction: redactionSchema.prefault({}),
+    network: networkSchema.prefault({}),
     /** OCI runtime for the agent container, e.g. a microVM runtime (experimental). */
     runtime: z.string().min(1).optional(),
     otel: otelSchema.optional(),
