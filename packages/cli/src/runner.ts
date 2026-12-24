@@ -70,44 +70,6 @@ export async function buildAdapterImage(
   return image;
 }
 
-export interface BuildImageOptions {
-  /** Override the tag for the built agent image (defaults to `adapter.image`). */
-  image?: string;
-  /** Override the base image tag passed as `BASE_IMAGE` (defaults to `tracecage/base`). */
-  baseImage?: string;
-  /** Skip rebuilding the base image when the caller already built `baseImage`. */
-  skipBase?: boolean;
-}
-
-/** Builds the base image (unless skipped) and the agent image from `docker/`. */
-export async function buildAdapterImage(
-  adapter: AgentAdapter,
-  options: BuildImageOptions = {},
-  docker: Docker = dockerCli,
-): Promise<string> {
-  const baseImage = options.baseImage ?? "tracecage/base";
-  const image = options.image ?? adapter.image;
-  if (!options.skipBase) {
-    const base = await docker(["build", "-t", baseImage, join(DOCKER_DIR, "base")], {
-      inherit: true,
-    });
-    if (base.exitCode !== 0) throw new Error(`failed to build image ${baseImage}`);
-  }
-  const built = await docker(
-    [
-      "build",
-      "-t",
-      image,
-      "--build-arg",
-      `BASE_IMAGE=${baseImage}`,
-      join(DOCKER_DIR, adapter.dockerfile),
-    ],
-    { inherit: true },
-  );
-  if (built.exitCode !== 0) throw new Error(`failed to build image ${image}`);
-  return image;
-}
-
 /** Builds the agent image (and its base) the first time it is needed. */
 export async function ensureImage(adapter: AgentAdapter, docker: Docker = dockerCli) {
   if ((await docker(["image", "inspect", adapter.image])).exitCode === 0) return;
