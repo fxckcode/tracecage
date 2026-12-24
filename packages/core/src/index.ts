@@ -34,6 +34,7 @@ export {
   type RunErrorClass,
   type RunEvent,
   type RunSummary,
+  summarizeInvocations,
   type SearchInvocationsOptions,
   type TraceStats,
   type McpInvocation as StoredInvocation,

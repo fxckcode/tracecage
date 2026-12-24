@@ -117,8 +117,9 @@ export function RunsList({ agent, live }: { agent?: string; live: UiState }) {
                 <th>Started</th>
                 <th className="num">Duration</th>
                 <th className="num wide-only">MCP requests</th>
-                <th className="num wide-only">Errors</th>
-                <th className="num wide-only">Avg latency</th>
+                <th className="num wide-only">Tool calls</th>
+                <th className="num wide-only">Failed tools</th>
+                <th className="num wide-only">Avg tool latency</th>
               </tr>
             </thead>
             <tbody>
@@ -145,13 +146,14 @@ export function RunsList({ agent, live }: { agent?: string; live: UiState }) {
                     </td>
                     <td className="mono">{formatStarted(run.startedAt)}</td>
                     <td className="mono num">{formatDuration(run.startedAt, run.finishedAt)}</td>
-                    <td className="mono num wide-only">{summary?.invocationCount ?? "—"}</td>
+                    <td className="mono num wide-only">{summary?.protocolRequestCount ?? "—"}</td>
+                    <td className="mono num wide-only">{summary?.toolCallCount ?? "—"}</td>
                     <td
-                      className={`mono num wide-only ${summary?.errorCount ? "error-text" : "muted"}`}
+                      className={`mono num wide-only ${summary?.failedToolCallCount ? "error-text" : "muted"}`}
                     >
-                      {summary?.errorCount ?? "—"}
+                      {summary?.failedToolCallCount ?? "—"}
                     </td>
-                    <td className="mono num wide-only">{formatMs(summary?.avgLatencyMs)}</td>
+                    <td className="mono num wide-only">{formatMs(summary?.avgToolLatencyMs)}</td>
                   </tr>
                 );
               })}

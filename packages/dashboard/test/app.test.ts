@@ -74,7 +74,7 @@ describe("REST API", () => {
     const all = await (await app.request("/api/runs")).json();
     expect(all.runs).toHaveLength(2);
     const entry = all.runs.find((r: { run: { id: string } }) => r.run.id === run.id);
-    expect(entry.summary.invocationCount).toBe(1);
+    expect(entry.summary.toolCallCount).toBe(1);
     expect(entry.summary.durationMs).toBeGreaterThanOrEqual(0);
 
     const byAgent = await (await app.request("/api/runs?agent=codex")).json();
@@ -98,7 +98,7 @@ describe("REST API", () => {
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body.run.id).toBe(run.id);
-    expect(body.summary.invocationCount).toBe(1);
+    expect(body.summary.toolCallCount).toBe(1);
 
     const missing = await app.request("/api/runs/nope");
     expect(missing.status).toBe(404);
@@ -223,6 +223,25 @@ describe("batches API", () => {
     const store = makeStore();
     const a = store.createRun({ ...RUN, batchId: "b-1", agent: "claude" });
     const b = store.createRun({ ...RUN, batchId: "b-1", agent: "codex" });
+    for (const invocation of [
+      { method: "initialize", latencyMs: 100, status: "ok" },
+      { method: "tools/list", latencyMs: 200, status: "ok" },
+      { method: "tools/call", toolName: "echo", latencyMs: 10, status: "ok" },
+      {
+        method: "tools/call",
+        toolName: "echo",
+        latencyMs: 30,
+        status: "error",
+        errorClass: "tool",
+      },
+    ] as const) {
+      store.recordInvocation({
+        runId: a.id,
+        serverName: "ref",
+        transport: "stdio",
+        ...invocation,
+      });
+    }
     store.finishRun(a.id, { status: "success", exitCode: 0 });
     store.finishRun(b.id, { status: "error", exitCode: 1, errorClass: "container" });
     store.saveDiff(a.id, { files: [{ path: "x", status: "added" }], patch: "p" });
@@ -239,6 +258,15 @@ describe("batches API", () => {
     expect(detail.entries).toHaveLength(2);
     const claude = detail.entries.find((e: { run: { agent: string } }) => e.run.agent === "claude");
     expect(claude.diff.filesAdded).toBe(1);
+    expect(claude.summary).toMatchObject({
+      protocolRequestCount: 4,
+      protocolErrorCount: 0,
+      toolCallCount: 2,
+      failedToolCallCount: 1,
+      avgToolLatencyMs: 20,
+      p95ToolLatencyMs: 30,
+    });
+    expect(claude.run.exitCode).toBe(0);
     const codex = detail.entries.find((e: { run: { agent: string } }) => e.run.agent === "codex");
     expect(codex.diff).toBeNull();
 

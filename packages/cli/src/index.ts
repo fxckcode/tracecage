@@ -1,6 +1,13 @@
 import { existsSync, statSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { AGENT_IDS, type AgentId, ConfigError, adapterFor, loadConfig } from "@tracecage/core";
+import {
+  AGENT_IDS,
+  type AgentId,
+  ConfigError,
+  adapterFor,
+  loadConfig,
+  summarizeInvocations,
+} from "@tracecage/core";
 import { startDashboardServer } from "@tracecage/dashboard";
 import { Command } from "commander";
 import { printComparison, runBatch } from "./batch.js";
@@ -109,10 +116,10 @@ export function createProgram(): Command {
                 unredacted: options.unredacted,
                 onOutput: (stream, chunk) => process[stream].write(chunk),
               });
-              const calls = invocations.filter((i) => i.method === "tools/call").length;
+              const summary = summarizeInvocations(invocations);
               console.log(
-                `\n${adapter.id}: ${run.status} (exit ${run.exitCode}), ${calls} tool calls, ` +
-                  `files +${diff.filesAdded} ~${diff.filesModified} -${diff.filesDeleted}\n${runDir}`,
+                `\n${adapter.id}: ${run.status} (exit ${run.exitCode}), ${summary.toolCallCount} tool calls, ` +
+                  `${summary.failedToolCallCount} failed, files +${diff.filesAdded} ~${diff.filesModified} -${diff.filesDeleted}\n${runDir}`,
               );
               if (run.status !== "success") process.exitCode = 1;
             }

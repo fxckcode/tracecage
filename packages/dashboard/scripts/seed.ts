@@ -5,6 +5,29 @@ import { openTraceStore, resolveTraceCageHome } from "@tracecage/core";
 // Usage: bun scripts/seed.ts [--live]
 const store = openTraceStore({ home: resolveTraceCageHome() });
 
+const recordDiscovery = (
+  runId: string,
+  serverName: string,
+  transport: "stdio" | "streamable_http" | "sse",
+) => {
+  store.recordInvocation({
+    runId,
+    serverName,
+    transport,
+    method: "initialize",
+    latencyMs: 2.5,
+    status: "ok",
+  });
+  store.recordInvocation({
+    runId,
+    serverName,
+    transport,
+    method: "tools/list",
+    latencyMs: 3.5,
+    status: "ok",
+  });
+};
+
 const success = store.createRun({
   agent: "claude",
   agentVersion: "2.0.31",
@@ -13,14 +36,7 @@ const success = store.createRun({
   workspaceSrc: join(process.cwd(), "workspace"),
 });
 store.addEvent({ runId: success.id, type: "container_start", message: "tracecage/claude:local" });
-store.recordInvocation({
-  runId: success.id,
-  serverName: "ref-stdio",
-  transport: "stdio",
-  method: "tools/list",
-  latencyMs: 4.2,
-  status: "ok",
-});
+recordDiscovery(success.id, "ref-stdio", "stdio");
 store.recordInvocation({
   runId: success.id,
   serverName: "ref-stdio",
@@ -99,6 +115,7 @@ const batchClaude = store.createRun({
 });
 store.addEvent({ runId: batchClaude.id, type: "stdout", message: "claude: calling both echoes" });
 for (const [i, server] of ["ref-stdio", "ref-http"].entries()) {
+  recordDiscovery(batchClaude.id, server, i === 0 ? "stdio" : "streamable_http");
   store.recordInvocation({
     runId: batchClaude.id,
     serverName: server,
@@ -126,6 +143,8 @@ const batchCodex = store.createRun({
   prompt: batchPrompt,
   workspaceSrc: join(process.cwd(), "workspace"),
 });
+recordDiscovery(batchCodex.id, "ref-stdio", "stdio");
+recordDiscovery(batchCodex.id, "ref-http", "streamable_http");
 store.recordInvocation({
   runId: batchCodex.id,
   serverName: "ref-stdio",
@@ -173,6 +192,7 @@ const batchOpencode = store.createRun({
   prompt: batchPrompt,
   workspaceSrc: join(process.cwd(), "workspace"),
 });
+recordDiscovery(batchOpencode.id, "ref-stdio", "stdio");
 store.addEvent({ runId: batchOpencode.id, type: "stdout", message: "opencode: no tool use" });
 store.finishRun(batchOpencode.id, { status: "no_mcp_called", exitCode: 0 });
 

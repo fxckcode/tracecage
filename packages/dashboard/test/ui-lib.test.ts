@@ -89,12 +89,12 @@ describe("applySseEvent", () => {
       event: "run.updated",
       data: {
         run: run({ id: "old", status: "success", updatedAt: 3 }),
-        summary: { invocationCount: 2 } as never,
+        summary: { toolCallCount: 2 } as never,
       },
     });
     expect(state.runs).toHaveLength(2);
     expect(state.runs.find((r) => r.id === "old")?.status).toBe("success");
-    expect(state.summaries.old?.invocationCount).toBe(2);
+    expect(state.summaries.old?.toolCallCount).toBe(2);
   });
 
   test("appends and dedupes invocations and events per run", () => {
@@ -156,7 +156,10 @@ describe("buildComparisonMatrix", () => {
     agent: string;
     status?: "success" | "error" | "no_mcp_called" | "running";
     errorClass?: string | null;
+    requests?: number;
+    protocolErrors?: number;
     calls?: number;
+    failed?: number;
     tools?: string[];
     avg?: number | null;
     p95?: number | null;
@@ -181,11 +184,15 @@ describe("buildComparisonMatrix", () => {
       workspaceSrc: "/w",
     },
     summary: {
-      invocationCount: over.calls ?? 0,
-      errorCount: 0,
+      protocolRequestCount: over.requests ?? over.calls ?? 0,
+      protocolErrorCount: over.protocolErrors ?? 0,
+      transportErrorCount: 0,
+      jsonRpcErrorCount: 0,
+      toolCallCount: over.calls ?? 0,
+      failedToolCallCount: over.failed ?? 0,
       toolsInvoked: over.tools ?? [],
-      avgLatencyMs: over.avg ?? null,
-      p95LatencyMs: over.p95 ?? null,
+      avgToolLatencyMs: over.avg ?? null,
+      p95ToolLatencyMs: over.p95 ?? null,
       durationMs: 1000,
     },
     diff: over.diff ?? null,
@@ -194,7 +201,7 @@ describe("buildComparisonMatrix", () => {
   test("produces one cell per agent per row with status badges and metrics", () => {
     // Passed newest-first (as the API returns); matrix must reorder by launch order.
     const entries = [
-      entry({ agent: "opencode", status: "no_mcp_called", startedAt: 3000 }),
+      entry({ agent: "opencode", status: "no_mcp_called", requests: 2, startedAt: 3000 }),
       entry({
         agent: "codex",
         status: "error",
@@ -208,7 +215,9 @@ describe("buildComparisonMatrix", () => {
       }),
       entry({
         agent: "claude",
+        requests: 4,
         calls: 2,
+        failed: 1,
         tools: ["echo"],
         avg: 10,
         p95: 15,
@@ -221,9 +230,12 @@ describe("buildComparisonMatrix", () => {
     expect(labels).toEqual([
       "Status",
       "MCP requests",
+      "Protocol errors",
+      "Tool calls",
+      "Failed tool calls",
       "Tools",
-      "Avg latency",
-      "P95 latency",
+      "Avg tool latency",
+      "P95 tool latency",
       "Duration",
       "Diff",
       "Exit code",
@@ -232,9 +244,12 @@ describe("buildComparisonMatrix", () => {
     const status = rows[0];
     expect(status?.cells.map((c) => c.text)).toEqual(["Success", "Error · tool", "No MCP Called"]);
     expect(status?.cells[1]?.badge).toBe("error");
-    expect(rows[1]?.cells.map((c) => c.text)).toEqual(["2", "1", "0"]);
-    expect(rows[6]?.cells.map((c) => c.text)).toEqual(["+1 ~0 -0", "—", "—"]);
-    expect(rows[7]?.cells.map((c) => c.text)).toEqual(["0", "1", "0"]);
+    expect(rows[1]?.cells.map((c) => c.text)).toEqual(["4", "1", "2"]);
+    expect(rows[2]?.cells.map((c) => c.text)).toEqual(["0", "0", "0"]);
+    expect(rows[3]?.cells.map((c) => c.text)).toEqual(["2", "1", "0"]);
+    expect(rows[4]?.cells.map((c) => c.text)).toEqual(["1", "0", "0"]);
+    expect(rows[9]?.cells.map((c) => c.text)).toEqual(["+1 ~0 -0", "—", "—"]);
+    expect(rows[10]?.cells.map((c) => c.text)).toEqual(["0", "1", "0"]);
   });
 
   test("highlights best and worst latency", () => {
@@ -243,7 +258,7 @@ describe("buildComparisonMatrix", () => {
       entry({ agent: "b", avg: 30, p95: 30 }),
       entry({ agent: "c", avg: 20, p95: 20 }),
     ]);
-    const avg = rows.find((r) => r.label === "Avg latency");
+    const avg = rows.find((r) => r.label === "Avg tool latency");
     expect(avg?.cells.map((c) => c.tone)).toEqual(["best", "worst", undefined]);
   });
 });

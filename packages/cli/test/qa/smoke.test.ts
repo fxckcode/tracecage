@@ -179,7 +179,7 @@ describe("gateway + fixtures -> SQLite (stdio)", () => {
 
     expectToolRows(store, "qa-stdio");
     expect(store.getRun("qa-stdio")?.status).toBe("success");
-    expect(store.getRunSummary("qa-stdio").invocationCount).toBe(recorded.length);
+    expect(store.getRunSummary("qa-stdio").protocolRequestCount).toBe(recorded.length);
   }, 60_000);
 
   test("classifies an unstartable stdio server as a transport error", async () => {
