@@ -73,7 +73,7 @@ export interface RunOutcome {
  * Reads the gateway's event log. A process killed mid-write leaves a partial line, which
  * must not discard the events recorded before it.
  */
-function readInvocations(path: string): McpInvocation[] {
+function readInvocations(path: string, warn: (message: string) => void): McpInvocation[] {
   if (!existsSync(path)) return [];
   const invocations: McpInvocation[] = [];
   let unreadable = 0;
@@ -85,7 +85,7 @@ function readInvocations(path: string): McpInvocation[] {
       unreadable++;
     }
   }
-  if (unreadable) console.warn(`warning: skipped ${unreadable} unreadable MCP event line(s)`);
+  if (unreadable) warn(`skipped ${unreadable} unreadable MCP event line(s)`);
   return invocations;
 }
 
@@ -142,7 +142,7 @@ export async function runAgent(
   let traced: McpInvocation[] | undefined;
   const persistInvocations = () => {
     if (traced) return traced;
-    traced = readInvocations(join(outputDir, EVENTS_FILE));
+    traced = readInvocations(join(outputDir, EVENTS_FILE), warn);
     for (const invocation of traced) sink.saveInvocation(run.id, invocation);
     return traced;
   };
