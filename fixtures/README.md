@@ -47,3 +47,9 @@ Adapters only need to connect to the gateway endpoints they are given in
 test an adapter without Docker, run it on the host against these servers
 directly: spawn `stdio-server.ts` for `command: bun`/`args: [...]` endpoints, or
 point HTTP transports at the URL printed by `http-server.ts`.
+
+## Writing a new adapter
+
+The contributor walkthrough for adding an agent adapter — interface fields, Dockerfile
+and auth-volume conventions, gateway config injection, skills/plugins mounts, and the
+shared contract test suite — lives in [`docs/adapters.md`](../docs/adapters.md).
