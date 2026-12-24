@@ -1,0 +1,11 @@
+version: 1
+name: outcome-tool-error
+agents: [claude]
+workspace: ../workspace
+prompt: "Call the fail_tool tool on ref-stdio with reason \"fixture failure\". Report its error without retrying."
+timeout_seconds: 300
+mcp_servers:
+  - name: ref-stdio
+    transport: stdio
+    command: node
+    args: ["./mcp/stdio-server.mjs"]
