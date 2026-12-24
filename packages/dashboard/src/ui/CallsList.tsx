@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Pager } from "./Pager.js";
 import { api } from "./api.js";
 import { AgentTile, Segmented } from "./components.js";
 import { callsHref, runHref, useLiveQuery } from "./hooks.js";
@@ -55,8 +56,6 @@ export function CallsList({
   const cards = tools.slice(0, TOOL_CARDS);
   const isActive = (t: { server: string; tool: string }) => t.tool === tool && t.server === server;
   const filtered = Boolean(server || tool || status || q || method !== "tools/call");
-  const total = data?.total ?? 0;
-  const first = page * PAGE_SIZE;
 
   const pickTool = (t: { server: string; tool: string }) => {
     setMethod("tools/call");
@@ -238,29 +237,7 @@ export function CallsList({
         )
       )}
 
-      {data && (total > PAGE_SIZE || page > 0) && (
-        <div className="toolbar">
-          <span className="mono muted">
-            {Math.min(first + 1, total)}–{Math.min(first + PAGE_SIZE, total)} of {total}
-          </span>
-          <button
-            type="button"
-            className="button push"
-            disabled={page === 0}
-            onClick={() => setPage((p) => p - 1)}
-          >
-            Previous
-          </button>
-          <button
-            type="button"
-            className="button"
-            disabled={first + PAGE_SIZE >= total}
-            onClick={() => setPage((p) => p + 1)}
-          >
-            Next
-          </button>
-        </div>
-      )}
+      {data && <Pager page={page} pageSize={PAGE_SIZE} total={data.total} onPage={setPage} />}
     </section>
   );
 }

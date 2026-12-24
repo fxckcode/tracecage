@@ -6,6 +6,7 @@ export {
   startDashboardServer,
 } from "./server/index.js";
 export type {
+  AgentsResponse,
   DiffResponse,
   ErrorResponse,
   InvocationsResponse,
@@ -15,4 +16,5 @@ export type {
   RunWithSummary,
   SseEventMap,
   SseEventName,
+  TotalsResponse,
 } from "./shared/api-types.js";
