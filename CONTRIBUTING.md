@@ -4,7 +4,7 @@ Please follow the [Code of Conduct](CODE_OF_CONDUCT.md). For vulnerabilities, se
 
 ## Local development
 
-The default branch currently contains documentation only; the Bun monorepo is being developed in [#19](https://github.com/fxckcode/tracecage/pull/19). After it lands, install [Bun](https://bun.sh/) and Docker, clone the repository, and run from its root:
+Install [Bun](https://bun.sh/) and Docker, clone the repository, and run from its root:
 
 ```sh
 bun install
@@ -23,4 +23,4 @@ Some integration tests require Docker and explicit opt-in; consult the tests and
 4. Add or update tests and documentation. Run the relevant checks above when available.
 5. Open a pull request, link the issue, describe the change and any limitations, and complete the PR checklist. Respond to review feedback.
 
-Contributions cannot be offered under an open-source license until the maintainer selects and adds one.
+Contributions are accepted under the project's [MIT license](LICENSE).
