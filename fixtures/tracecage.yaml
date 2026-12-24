@@ -2,17 +2,19 @@
 # Run from the repo root:  tracecage run --config fixtures/tracecage.yaml
 version: 1
 name: fixture-smoke
-agents: [claude]
+agents: [claude, codex]
 workspace: ./workspace
 prompt: "Call the echo tool on both ref-stdio and ref-http with the text 'hello from tracecage'"
 timeout_seconds: 300
 mcp_servers:
   - name: ref-stdio
     transport: stdio
-    command: bun
-    args: ["./mcp/stdio-server.ts"]
+    # Runs inside the sandbox, so the path is relative to the workspace copy.
+    command: node
+    args: ["./mcp/stdio-server.mjs"]
   - name: ref-http
     transport: streamable_http
-    url: http://localhost:8787/mcp
+    # The HTTP fixture runs on your machine; host.docker.internal reaches it from the sandbox.
+    url: http://host.docker.internal:8787/mcp
 skills: []
 plugins: []

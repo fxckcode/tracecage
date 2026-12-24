@@ -216,6 +216,10 @@ export async function runAgent(
         network: mode === "none" ? "none" : undefined,
         allowedHosts: mode === "allowlist" ? allow : undefined,
         runtime: config.runtime,
+        hostAccess: config.mcp_servers.some(
+          (server) =>
+            server.transport !== "stdio" && new URL(server.url).hostname === "host.docker.internal",
+        ),
         files: [...adapter.configFiles(ctx), ...plan.files],
         copies: [{ from: bundle, to: GATEWAY_BUNDLE }, ...copies],
         cleanPaths: adapter.cleanPaths,
