@@ -1,0 +1,5 @@
+{
+  "name": "tracecage-plugin-proof-49",
+  "version": "1.0.0",
+  "description": "Minimal local Claude Code plugin used to prove discovery without network services."
+}
