@@ -1,0 +1,121 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import type { RunStatus, TraceStore } from "@tracecage/core";
+import { Hono } from "hono";
+import { serveStatic } from "hono/bun";
+import { streamSSE } from "hono/streaming";
+import type { EventHub } from "./event-hub.js";
+
+const RUN_STATUSES = new Set<RunStatus>(["running", "success", "error", "no_mcp_called"]);
+
+const PLACEHOLDER_HTML = `<!doctype html>
+<html><head><meta charset="utf-8"><title>TraceCage</title></head>
+<body><p>UI not built — run <code>bun run --filter @tracecage/dashboard build</code></p></body>
+</html>`;
+
+export interface CreateAppOptions {
+  store: TraceStore;
+  hub: EventHub;
+  /** Directory with the built UI (must contain index.html); placeholder page otherwise. */
+  staticDir?: string;
+}
+
+export function createApp({ store, hub, staticDir }: CreateAppOptions): Hono {
+  const app = new Hono();
+
+  app.onError((err, c) => c.json({ error: String(err.message ?? err) }, 500));
+
+  const api = new Hono();
+
+  api.get("/runs", (c) => {
+    const q = c.req.query();
+    const status = q.status;
+    if (status !== undefined && !RUN_STATUSES.has(status as RunStatus)) {
+      return c.json({ error: `invalid status "${status}"` }, 400);
+    }
+    const runs = store
+      .listRuns({
+        agent: q.agent,
+        status: status as RunStatus | undefined,
+        scenario: q.scenario,
+        batchId: q.batch,
+        limit: q.limit === undefined ? undefined : Number(q.limit),
+        offset: q.offset === undefined ? undefined : Number(q.offset),
+      })
+      .map((run) => ({ run, summary: store.getRunSummary(run.id) }));
+    return c.json({ runs });
+  });
+
+  api.get("/runs/:id", (c) => {
+    const run = store.getRun(c.req.param("id"));
+    if (!run) return c.json({ error: "run not found" }, 404);
+    return c.json({ run, summary: store.getRunSummary(run.id) });
+  });
+
+  api.get("/runs/:id/invocations", (c) => {
+    const run = store.getRun(c.req.param("id"));
+    if (!run) return c.json({ error: "run not found" }, 404);
+    return c.json({ invocations: store.listInvocations(run.id) });
+  });
+
+  api.get("/runs/:id/events", (c) => {
+    const run = store.getRun(c.req.param("id"));
+    if (!run) return c.json({ error: "run not found" }, 404);
+    const after = c.req.query("after");
+    return c.json({
+      events: store.listEvents(run.id, after === undefined ? {} : { afterId: Number(after) }),
+    });
+  });
+
+  api.get("/runs/:id/diff", (c) => {
+    const run = store.getRun(c.req.param("id"));
+    if (!run) return c.json({ error: "run not found" }, 404);
+    return c.json({ diff: store.getDiff(run.id) });
+  });
+
+  api.get("/events", (c) => {
+    return streamSSE(c, async (stream) => {
+      await stream.writeSSE({
+        event: "ready",
+        data: JSON.stringify({ cursor: hub.currentCursor() }),
+        id: "0",
+      });
+
+      const unsubscribe = hub.subscribe((e) => {
+        stream
+          .writeSSE({ event: e.event, data: JSON.stringify(e.data), id: String(e.seq) })
+          .catch(() => {});
+      });
+      const heartbeat = setInterval(() => {
+        stream.writeSSE({ event: "ping", data: "{}" }).catch(() => {});
+      }, 15000);
+      heartbeat.unref?.();
+
+      stream.onAbort(() => {
+        clearInterval(heartbeat);
+        unsubscribe();
+      });
+      await new Promise<void>((resolve) => stream.onAbort(resolve));
+    });
+  });
+
+  api.all("*", (c) => c.json({ error: "not found" }, 404));
+  app.route("/api", api);
+
+  const uiDir =
+    staticDir !== undefined && existsSync(join(staticDir, "index.html")) ? staticDir : undefined;
+  if (uiDir !== undefined) {
+    app.use("/*", serveStatic({ root: uiDir }));
+    app.get("/*", async (c) => {
+      if (c.req.path.startsWith("/api/")) return c.json({ error: "not found" }, 404);
+      return c.html(await Bun.file(join(uiDir, "index.html")).text());
+    });
+  } else {
+    app.get("/*", (c) => {
+      if (c.req.path.startsWith("/api/")) return c.json({ error: "not found" }, 404);
+      return c.html(PLACEHOLDER_HTML);
+    });
+  }
+
+  return app;
+}
