@@ -1,0 +1,12 @@
+# Profiles for `tracecage qa --root fixtures/qa --profile default`.
+version: 1
+profiles:
+  default:
+    target:
+      command: node
+      args: [server.mjs]
+    include: [server.mjs, version.txt]
+    limits:
+      lifetime_seconds: 120
+      call_timeout_seconds: 10
+      max_calls: 50

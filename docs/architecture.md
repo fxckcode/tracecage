@@ -46,6 +46,15 @@ as `node` with `--cap-drop ALL` and `no-new-privileges`. Generated config files 
 gateway bundle are staged under `/tracecage/inject` and copied in. An optional egress
 allowlist runs a tiny proxy container and points `HTTP(S)_PROXY` at it.
 
+## Direct QA sessions
+
+`openQaSession` (`packages/core/src/qa/session`) is the runtime behind `tracecage qa` and
+implements the `QaDriver` port. The trusted host resolves a profile, snapshots its files and
+starts one container. Over the attached stdin it sends the bundled driver
+(`packages/gateway/src/qa-driver.ts`), then JSON lines. The driver runs an MCP SDK client against
+the target through the gateway bridge and recorder, and streams each recorded call back, so the
+host persists evidence as it happens.
+
 ## Gateway tracing and error classes
 
 Every MCP server in `tracecage.yaml` becomes a gateway endpoint: stdio servers are

@@ -1,5 +1,5 @@
-import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { lstatSync, readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 
@@ -152,3 +152,83 @@ export function loadConfig(path: string): TraceCageConfig {
   }
   return parseConfig(text, { sourcePath: resolved });
 }
+
+/** Test profiles for `tracecage qa`, kept at the root of the project under test. */
+export const QA_CONFIG_FILE = "tracecage.qa.yaml";
+
+const bounded = (fallback: number, max: number) =>
+  z.number().int().positive().max(max).default(fallback);
+
+const qaProfileSchema = z
+  .object({
+    /** A local stdio server, started inside the sandbox with the snapshot as its cwd. */
+    target: z
+      .object({
+        command: z.string().min(1),
+        args: z.array(z.string()).default([]),
+        env: z.record(z.string(), z.string()).default({}),
+      })
+      .strict(),
+    /** Files and directories, relative to the project root, copied into the sandbox. */
+    include: z.array(z.string().min(1)).min(1),
+    /** Optional build step (argv), run inside the sandbox before the target, without network. */
+    prepare: z.array(z.string()).min(1).optional(),
+    /** Local image with node and the target's pre-provisioned dependencies. Never pulled. */
+    image: z
+      .string()
+      .regex(/^[a-zA-Z0-9][a-zA-Z0-9_./:@-]*$/, "must be an image reference")
+      .default("tracecage/base"),
+    limits: z
+      .object({
+        lifetime_seconds: bounded(300, 3600),
+        call_timeout_seconds: bounded(30, 600),
+        max_calls: bounded(100, 1000),
+      })
+      .strict()
+      .prefault({}),
+    redaction: redactionSchema.prefault({}),
+  })
+  .strict();
+export type QaProfile = z.infer<typeof qaProfileSchema>;
+
+const qaConfigSchema = z
+  .object({ version: z.literal(1), profiles: z.record(z.string(), qaProfileSchema) })
+  .strict();
+
+/** Read and validate `<root>/tracecage.qa.yaml`. A link is refused, it could leave the root. */
+export function loadQaConfig(root: string): z.infer<typeof qaConfigSchema> {
+  const path = join(resolve(root), QA_CONFIG_FILE);
+  if (!lstatSync(path, { throwIfNoEntry: false })?.isFile()) {
+    throw new ConfigError(`Cannot read config file: ${path}`);
+  }
+  let raw: unknown;
+  try {
+    raw = parseYaml(readFileSync(path, "utf8"));
+  } catch (error) {
+    throw new ConfigError(`Invalid YAML in ${path}: ${(error as Error).message}`);
+  }
+  const result = qaConfigSchema.safeParse(raw);
+  if (result.success) return result.data;
+  const issues = result.error.issues.map(
+    (issue) => `${issue.path.join(".") || "(root)"}: ${issue.message}`,
+  );
+  throw new ConfigError(`Invalid config in ${path}:\n  ${issues.join("\n  ")}`, issues);
+}
+
+/** The bounded step list `tracecage qa --input` accepts. */
+export const qaInputSchema = z
+  .object({
+    steps: z
+      .array(
+        z
+          .object({
+            tool: z.string().min(1),
+            args: z.record(z.string(), z.unknown()).default({}),
+            timeout_ms: z.number().int().positive().optional(),
+          })
+          .strict(),
+      )
+      .max(100),
+  })
+  .strict();
+export type QaInput = z.infer<typeof qaInputSchema>;

@@ -1,0 +1,28 @@
+/**
+ * JSON lines exchanged over the container's attached stdin and stdout between the trusted
+ * host session and the in-container driver. Everything the driver sends is untrusted.
+ */
+import type { RedactionOptions } from "../../redact.js";
+import type { SnapshotFile } from "./snapshot.js";
+
+export type DriverRequest =
+  | {
+      id: number;
+      op: "init";
+      files: SnapshotFile[];
+      prepare?: string[];
+      target: { command: string; args: string[]; env: Record<string, string> };
+      redaction: RedactionOptions;
+      timeoutMs: number;
+    }
+  | { id: number; op: "list"; timeoutMs: number }
+  | { id: number; op: "call"; name: string; args: Record<string, unknown>; timeoutMs: number }
+  | { id: number; op: "cancel"; target: number };
+
+export type DriverMessage =
+  | { id: number; ok: true; result?: unknown }
+  | { id: number; ok: false; error: string }
+  /** A recorded MCP exchange. */
+  | { event: unknown }
+  /** The target went away; no further operation can succeed. */
+  | { closed: string };

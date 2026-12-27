@@ -9,7 +9,14 @@ export {
   parseConfig,
   loadConfig,
   traceCageConfigSchema,
+  QA_CONFIG_FILE,
+  type QaProfile,
+  type QaInput,
+  qaInputSchema,
+  loadQaConfig,
 } from "./config.js";
+export * from "./qa/session/index.js";
+export type { QaCallOptions, QaCallResult, QaDriver, QaToolInfo } from "./qa/types.js";
 export type { AdapterContext, AgentAdapter, GatewayEndpoint, GeneratedFile } from "./adapter.js";
 export { type BundleMount, resolveBundleMounts } from "./bundle.js";
 export {

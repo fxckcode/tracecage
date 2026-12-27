@@ -127,10 +127,46 @@ bun run tracecage dashboard            # http://127.0.0.1:4319
 | `tracecage init [--force] [--path dir]` | Scaffold a sample `tracecage.yaml` |
 | `tracecage auth <id>` | Agent login inside its isolated Docker volume |
 | `tracecage run [--config f] [--agents a,b] [--concurrency n] [--unredacted]` | Run a scenario; `--agents` runs a comparison batch |
+| `tracecage qa --root <dir> --profile <name> [--input f]` | [Call a stdio MCP's tools directly](#direct-mcp-qa-no-agent) in an offline sandbox, no agent |
 | `tracecage dashboard [--port] [--host]` | Local observability UI (runs, invocations, diffs, logs, batches) |
 | `tracecage diff <run-id>` | Inspect a run's workspace changes |
 | `tracecage remove <run-id> [--yes]` | Preview and remove one finished trace after explicit confirmation |
 | `tracecage doctor` | Verify Bun + Docker prerequisites |
+
+### Direct MCP QA (no agent)
+
+Test the MCP server you are editing without registering it in any agent. Add
+`tracecage.qa.yaml` to the project root:
+
+```yaml
+version: 1
+profiles:
+  default:
+    target: { command: node, args: [server.mjs] } # local stdio; optional env: {KEY: value}
+    include: [server.mjs, src, node_modules] # the only files copied into the sandbox
+    # prepare: [node, build.mjs]             # build step, run inside the sandbox
+    # image: my-mcp-deps                     # local image with dependencies (default tracecage/base)
+    limits: { lifetime_seconds: 300, call_timeout_seconds: 30, max_calls: 100 }
+```
+
+```bash
+docker build -t tracecage/base docker/base   # once, from a TraceCage checkout
+echo '{"steps":[{"tool":"set","args":{"value":"x"}},{"tool":"get"}]}' |
+  tracecage qa --root . --profile default --input -
+```
+
+The command prints the discovered tools and one result per step as redacted JSON, and records the
+run for `tracecage dashboard`. All steps share one live target. Each session starts from a new
+snapshot of the files on disk, committed or not. It exits 1 when the session or a call fails below
+the tool level; a tool's own `isError` result is reported, not treated as a failure.
+
+The sandbox has no network and never pulls images, so dependencies must be in `include` or in
+`image` (which needs `node`, `sh`, `head` and `timeout`). Credential files, `.env*` and VCS
+metadata are never copied, and links are rejected (including hard-linked `node_modules`: use an
+image instead). Snapshots are limited to 10000 files, 5 MiB each and 50 MiB in total.
+
+From code, use `openQaSession` from `@tracecage/core` (`listTools`, `callTool`, `close`). See
+[the security model](docs/security.md#direct-qa-sessions) for the boundary.
 
 ### Removing one trace
 
