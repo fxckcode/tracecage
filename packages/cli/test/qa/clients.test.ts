@@ -3,6 +3,7 @@ import { cpSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } 
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { openTraceStore } from "@tracecage/core";
+import { startDashboardServer } from "@tracecage/dashboard";
 import { anthropicHandler, responsesHandler } from "@tracecage/gateway";
 const repo = resolve(import.meta.dir, "../../../..");
 const plugin = join(repo, "integrations/tracecage");
@@ -50,11 +51,36 @@ const scenario = {
 };
 
 type Call = { name: string; namespace?: string; input: Record<string, unknown> };
-function scripted(client: string, route: string, skill?: string) {
+/** Adds a step proving the target sits in a container that cannot reach the host or the network. */
+const contained = (port: number) => ({
+  ...scenario,
+  steps: [
+    ...scenario.steps,
+    {
+      id: "contained",
+      tool: "probe",
+      args: { port },
+      expect: ['"container":true', '"network":false', '"host":false', '"present":[]'].map(
+        (value) => ({ type: "contains", value }),
+      ),
+    },
+  ],
+});
+/** Names of every QA session container, running or not. */
+function containers() {
+  const ps = Bun.spawnSync(["docker", "ps", "-aq", "--filter", "label=tracecage.qa.expires"]);
+  expect(ps.exitCode).toBe(0);
+  return ps.stdout.toString().split("\n").filter(Boolean).sort();
+}
+function scripted(client: string, route: string, plan: unknown, skill?: string) {
   const calls: Call[] = [];
   let transcript = "";
   let prefix = "mcp__tracecage";
+  const offered = new Set<string>();
   function observe(data: unknown) {
+    for (const tool of (data as { tools?: { name?: string }[] }).tools ?? []) {
+      if (tool.name) offered.add(tool.name);
+    }
     const body = JSON.stringify(data);
     transcript = body.replaceAll("\\", "");
     const planId = transcript.match(/"planId"\s*:\s*"([\w-]+)"/)?.[1];
@@ -67,14 +93,7 @@ function scripted(client: string, route: string, skill?: string) {
     const offset = skill ? 1 : 0;
     if (skill) calls[0] = { name: "Skill", input: { skill } };
     if (route === "explain") return;
-    calls[offset] = tool("qa_plan", {
-      scenario:
-        route === "plugin-subject"
-          ? pluginScenario
-          : route === "cross-agent"
-            ? agentScenario
-            : scenario,
-    });
+    calls[offset] = tool("qa_plan", { scenario: plan });
     if (planId) calls[1 + offset] = tool("qa_start", { planId });
     if (sessionId) {
       for (const [index, name] of ["qa_tools", "qa_call", "qa_report", "qa_stop"].entries())
@@ -88,6 +107,7 @@ function scripted(client: string, route: string, skill?: string) {
     url: `http://127.0.0.1:${server.port}`,
     stop: () => server.stop(true),
     transcript: () => transcript,
+    offered: () => [...offered],
   };
 }
 const live = process.env.TRACECAGE_CLIENT_TESTS === "1";
@@ -98,16 +118,25 @@ for (const route of [
   "plugin",
   "cross-agent",
   "plugin-subject",
+  "codex-plugin-subject",
   "explain",
+  "claude-missing-server",
+  "codex-missing-server",
+  "claude-malformed",
+  "codex-malformed",
+  "claude-ambiguous",
+  "codex-ambiguous",
 ]) {
   test.skipIf(
     !live ||
-      (["plugin-subject", "cross-agent"].includes(route) &&
+      ((route.endsWith("plugin-subject") || route === "cross-agent") &&
         process.env.TRACECAGE_SUBJECT_TESTS !== "1"),
   )(
     `controller smoke ${route}`,
     async () => {
-      const client = route === "codex" ? "codex" : "claude";
+      const client = route.startsWith("codex") ? "codex" : "claude";
+      const failure = ["missing-server", "malformed", "ambiguous"].find((f) => route.endsWith(f));
+      const direct = route === "claude" || route === "codex";
       const home = mkdtempSync(join(tmpdir(), "qa-client-"));
       const cwd = join(home, "project");
       const skill =
@@ -116,9 +145,30 @@ for (const route of [
           : route === "skill"
             ? "tracecage-qa"
             : undefined;
-      const model = scripted(client, route, skill);
       const cross = route === "cross-agent";
-      const bundle = route === "plugin-subject";
+      const bundle = route.endsWith("plugin-subject");
+      // Counts connections from the sandbox to a stand-in for an external database.
+      let reached = 0;
+      const database = Bun.listen({
+        hostname: "0.0.0.0",
+        port: 0,
+        socket: {
+          open(socket) {
+            reached++;
+            socket.end();
+          },
+          data() {},
+        },
+      });
+      const plan = bundle
+        ? pluginScenario
+        : cross
+          ? agentScenario
+          : direct
+            ? contained(database.port)
+            : scenario;
+      const model = scripted(client, route, plan, skill);
+      const running = containers();
       const question = bundle
         ? pluginScenario.objective
         : cross
@@ -136,6 +186,30 @@ for (const route of [
             recursive: true,
           });
           writeFileSync(join(cwd, "selected.txt"), "original");
+        }
+        if (direct) writeFileSync(join(cwd, ".env"), "DATABASE_URL=postgres://canary-7f3a@db\n");
+        if (failure === "missing-server" || failure === "malformed") {
+          const [path, from, to] =
+            failure === "missing-server"
+              ? ["tracecage.qa.yaml", "[server.mjs]", "[missing.mjs]"]
+              : [
+                  "server.mjs",
+                  "    const { text, isError } = await call(",
+                  '    if (params.name === "version") return process.stdout.write("not json\\n");\n    const { text, isError } = await call(',
+                ];
+          const source = await Bun.file(join(cwd, path)).text();
+          expect(source).toContain(from);
+          writeFileSync(join(cwd, path), source.replace(from, to));
+        }
+        if (failure === "ambiguous") {
+          const source = await Bun.file(join(cwd, "tracecage.qa.yaml")).text();
+          writeFileSync(
+            join(cwd, "tracecage.qa.yaml"),
+            source.replace(
+              "profiles:\n",
+              "profiles:\n  other:\n    target: { command: node }\n    include: [server.mjs]\n",
+            ),
+          );
         }
         const before = readdirSync(cwd);
         // Windows finds `tracecage` through PATHEXT and reads the profile from USERPROFILE.
@@ -166,7 +240,11 @@ for (const route of [
                   TRACECAGE_QA_PROFILE: "tracecage-skill-proof-49",
                   TRACECAGE_QA_MARKER: "TRACECAGE_SKILL_INVOKED_49",
                 }
-              : { TRACECAGE_QA_PROFILE: "default", TRACECAGE_QA_TOOLS: "get,set,version" }),
+              : {
+                  // An ambiguous registration names no profile.
+                  ...(failure === "ambiguous" ? {} : { TRACECAGE_QA_PROFILE: "default" }),
+                  TRACECAGE_QA_TOOLS: "get,set,version,probe",
+                }),
         };
         const env = {
           HOME: home,
@@ -252,6 +330,29 @@ ${Object.entries(policy)
 
         expect(exit, stderr.slice(-200)).toBe(0);
         const transcript = model.transcript();
+        expect(reached).toBe(0);
+        expect(containers()).toEqual(running);
+        expect(transcript.includes("canary-7f3a")).toBe(false);
+        if (failure === "ambiguous" || failure === "missing-server") {
+          expect(transcript.includes('"sessionId":"')).toBe(false);
+          expect(/"verdict"\s*:\s*"pass"/.test(transcript)).toBe(false);
+          expect(transcript.includes("start_failed")).toBe(failure === "missing-server");
+          expect(transcript.includes('"planId":"')).toBe(failure === "missing-server");
+          expect(readdirSync(cwd)).toEqual(before);
+          return;
+        }
+        if (failure === "malformed") {
+          expect(/"verdict"\s*:\s*"execution_error"/.test(transcript)).toBe(true);
+          expect(/"stopped"\s*:\s*true/.test(transcript)).toBe(true);
+          expect(readdirSync(cwd)).toEqual(before);
+          return;
+        }
+        if (client === "claude") {
+          // Nothing but TraceCage (and the skill loader) is offered to the controller.
+          expect(model.offered().filter((n) => n !== "Skill" && !n.includes("tracecage"))).toEqual(
+            [],
+          );
+        }
         if (route === "explain") {
           expect(transcript.includes("sin ejecutar pruebas")).toBe(true);
           expect(transcript.includes('"planId":"')).toBe(false);
@@ -274,13 +375,28 @@ ${Object.entries(policy)
               .listInvocations(String(id))
               .filter((c) => c.method === "tools/call")
               .map((c) => c.toolName),
-          ).toEqual(cross || bundle ? ["observe"] : ["version", "set", "get"]);
+          ).toEqual(
+            cross || bundle ? ["observe"] : ["version", "set", "get", ...(direct ? ["probe"] : [])],
+          );
+          // The dashboard shows the very trace the controller reported.
+          expect(transcript).toContain(`#/runs/${id}`);
+          const dashboard = startDashboardServer({ home: policy.TRACECAGE_HOME, port: 0 });
+          try {
+            const get = async (path: string) => (await fetch(`${dashboard.url}${path}`)).text();
+            expect(await get(`/api/runs/${id}`)).toContain(String(id));
+            const shown = await get(`/api/runs/${id}/invocations`);
+            expect(shown).toContain(cross || bundle ? '"observe"' : '"version"');
+            expect(shown).not.toContain("canary-7f3a");
+          } finally {
+            dashboard.stop();
+          }
         } finally {
           store.close();
         }
         expect(readdirSync(cwd)).toEqual(before);
       } finally {
         model.stop();
+        database.stop(true);
         rmSync(home, { recursive: true, force: true });
       }
     },

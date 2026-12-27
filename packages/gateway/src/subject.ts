@@ -38,7 +38,9 @@ async function observe(subject: QaSubject, prompt: string) {
     }
   };
   const handle =
-    subject.agent === "claude" ? anthropicHandler(actions, inspect) : responsesHandler([], inspect);
+    subject.api === "anthropic"
+      ? anthropicHandler(actions, inspect)
+      : responsesHandler([], inspect);
   const model = createServer(async (req, res) => {
     try {
       const chunks: Buffer[] = [];

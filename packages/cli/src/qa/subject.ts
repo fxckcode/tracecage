@@ -1,5 +1,6 @@
 import { posix } from "node:path";
 import {
+  AGENT_IDS,
   type QaProfile,
   type QaSubject,
   type Snapshot,
@@ -11,7 +12,7 @@ import { z } from "zod";
 import { QaError } from "./errors.js";
 
 const target = z.object({
-  agent: z.enum(["claude", "codex"]),
+  agent: z.enum(AGENT_IDS),
   kind: z.enum(["skill", "plugin"]),
   name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/),
   path: z
@@ -41,9 +42,11 @@ export function subjectScope(env: NodeJS.ProcessEnv) {
   });
   if (!parsed.success) throw new QaError("unsupported_subject");
   const subject = parsed.data;
-  if (subject.kind === "plugin" && (!subject.skill || subject.agent !== "claude"))
+  const { qa } = adapterFor(subject.agent);
+  if (!qa) throw new QaError("unsupported_subject");
+  if (subject.kind === "plugin" && (!subject.skill || !qa.plugins))
     throw new QaError("unsupported_plugin");
-  if (subject.fixture && subject.agent !== "claude") throw new QaError("unsupported_fixture");
+  if (subject.fixture && !qa.fixtures) throw new QaError("unsupported_fixture");
   const profile: QaProfile = {
     target: { command: "offline-subject", args: [], env: {} },
     include: subject.fixture ? [subject.path, subject.fixture] : [subject.path],
@@ -124,8 +127,10 @@ export function stageSubject(target: Subject, snapshot: Snapshot, control: boole
     network: { mode: "none" },
   });
   const ctx = { config, workspaceDir: "/workspace", gatewayEndpoints: [] };
+  if (!adapter.qa) throw new QaError("unsupported_subject");
   return {
     agent,
+    api: adapter.qa.api,
     skill,
     marker,
     fixture: target.fixture,

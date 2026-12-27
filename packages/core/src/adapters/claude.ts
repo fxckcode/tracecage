@@ -20,6 +20,7 @@ export const claudeAdapter: AgentAdapter = {
   skillsMountPath: `${HOME}/skills`,
   pluginsMountPath: PLUGINS,
   cleanPaths: [`${HOME}/skills`],
+  qa: { api: "anthropic", plugins: true, fixtures: true },
   // Passed with --strict-mcp-config, so nothing persisted in the volume is loaded.
   configFiles: ({ gatewayEndpoints }) => [
     {

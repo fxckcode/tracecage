@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { linkSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { AGENT_IDS, adapterFor } from "@tracecage/core";
 import { Controller, scope } from "../../src/qa/controller.js";
 
 // Artifact policy is checked while planning, so none of this needs Docker.
@@ -92,4 +93,23 @@ test("a missing or unsafe artifact has an actionable code", async () => {
   await expect(credential.run()).rejects.toThrow("unsafe_artifact");
   const fixture = plan({ "SKILL.md": valid }, { TRACECAGE_QA_FIXTURE: "selected.txt" });
   await expect(fixture.run()).rejects.toThrow("missing_fixture");
+});
+
+test("the sandbox agent comes from the adapter registry", async () => {
+  for (const agent of AGENT_IDS) {
+    const env = { TRACECAGE_QA_AGENT: agent };
+    if (adapterFor(agent).qa) {
+      expect(await plan({ "SKILL.md": valid }, env).run()).toMatchObject({ agent });
+    } else {
+      expect(() => plan({ "SKILL.md": valid }, env)).toThrow("unsupported_subject");
+    }
+  }
+});
+
+test("plugins and fixtures are refused for adapters without that support", () => {
+  const codex = { TRACECAGE_QA_AGENT: "codex" };
+  expect(() => plan(plugin, { ...asPlugin, ...codex })).toThrow("unsupported_plugin");
+  expect(() => plan({ "SKILL.md": valid }, { ...codex, TRACECAGE_QA_FIXTURE: "a.txt" })).toThrow(
+    "unsupported_fixture",
+  );
 });
