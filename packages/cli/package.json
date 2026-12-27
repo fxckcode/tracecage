@@ -25,9 +25,11 @@
   },
   "dependencies": {},
   "devDependencies": {
+    "@modelcontextprotocol/sdk": "1.32.3",
     "@tracecage/core": "workspace:*",
     "@tracecage/dashboard": "workspace:*",
     "@tracecage/gateway": "workspace:*",
-    "commander": "^12.1.0"
+    "commander": "^12.1.0",
+    "zod": "^4.6.7"
   }
 }

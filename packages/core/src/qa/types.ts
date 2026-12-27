@@ -15,10 +15,12 @@ export interface QaCallResult {
   structuredContent?: unknown;
   /** Set when the call failed below the tool level: JSON-RPC error, timeout, crash. */
   protocolError?: string;
+  errorKind?: "json_rpc" | "execution" | "invalid_args";
   latencyMs: number;
 }
 
 export interface QaCallOptions {
+  validate?: boolean;
   signal?: AbortSignal;
   timeoutMs?: number;
 }

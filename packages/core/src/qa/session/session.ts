@@ -27,6 +27,9 @@ export interface OpenQaSessionOptions {
   /** The project root the caller authorizes; nothing outside it is read. */
   root: string;
   profile: string;
+  /** Trusted, frozen inputs prepared by a controller. */
+  subject?: import("./protocol.js").QaSubject;
+  approved?: { profile: QaProfile; snapshot: import("./snapshot.js").Snapshot };
   /** Host path of the bundled in-container driver (`buildQaDriverBundle`). */
   driverBundle: string;
   /** Trace store directory; defaults to TRACECAGE_HOME. */
@@ -40,6 +43,7 @@ export interface OpenQaSessionOptions {
 }
 
 export interface QaSession extends QaDriver {
+  workspacePaths(): Promise<{ added: string[]; modified: string[]; deleted: string[] }>;
   readonly runId: string;
   readonly snapshotId: string;
   /** What this session masks: the profile's rules and its `target.env` values. */
@@ -62,7 +66,13 @@ const invocationSchema = z.object({
   createdAt: z.string(),
 });
 
-function createArgs(name: string, profile: QaProfile, expires: number, bundleBytes: number) {
+function createArgs(
+  name: string,
+  profile: QaProfile,
+  expires: number,
+  bundleBytes: number,
+  agent = false,
+) {
   const tmpfs = (path: string, size: string) => [
     "--tmpfs",
     `${path}:rw,exec,uid=1000,gid=1000,size=${size}`,
@@ -87,10 +97,11 @@ function createArgs(name: string, profile: QaProfile, expires: number, bundleByt
     ...tmpfs("/workspace", "256m"),
     ...tmpfs("/tmp", "64m"),
     ...tmpfs("/home/node", "64m"),
+    ...(agent ? tmpfs("/tracecage/agent", "64m") : []),
     "--memory",
-    "512m",
+    agent ? "1536m" : "512m",
     "--memory-swap",
-    "512m",
+    agent ? "1536m" : "512m",
     "--cpus",
     "1",
     "--pids-limit",
@@ -155,8 +166,8 @@ interface Pending {
 export async function openQaSession(options: OpenQaSessionOptions): Promise<QaSession> {
   options.signal?.throwIfAborted();
   // Everything is validated before anything is staged or started.
-  const profile = loadQaProfile(options.root, options.profile);
-  const snapshot = takeSnapshot(options.root, profile.include);
+  const profile = options.approved?.profile ?? loadQaProfile(options.root, options.profile);
+  const snapshot = options.approved?.snapshot ?? takeSnapshot(options.root, profile.include);
   const driver = readFileSync(options.driverBundle, "utf8");
   const docker = options.docker ?? dockerCli;
   const graceMs = options.graceMs ?? 5000;
@@ -182,7 +193,7 @@ export async function openQaSession(options: OpenQaSessionOptions): Promise<QaSe
     id: runId,
     agent: "qa",
     scenarioName: options.profile,
-    prompt: `direct QA session, snapshot ${snapshot.id}`,
+    prompt: `${options.subject?.agent ?? "direct"} QA session, snapshot ${snapshot.id}`,
     status: "running",
     startedAt: new Date().toISOString(),
     workspaceSrc: realpathSync(options.root),
@@ -203,7 +214,13 @@ export async function openQaSession(options: OpenQaSessionOptions): Promise<QaSe
     });
     await dockerOk(
       docker,
-      createArgs(container, profile, Date.now() + lifetimeMs, Buffer.byteLength(driver)),
+      createArgs(
+        container,
+        profile,
+        Date.now() + lifetimeMs,
+        Buffer.byteLength(driver),
+        !!options.subject,
+      ),
     );
   } catch (error) {
     if (store.getRun(runId)) {
@@ -251,7 +268,10 @@ export async function openQaSession(options: OpenQaSessionOptions): Promise<QaSe
     if ("event" in message) record(message.event);
     else if ("closed" in message) failure ??= String(clean(message.closed));
     else if (message.ok) pending.get(message.id)?.resolve(message.result);
-    else pending.get(message.id)?.reject(new Error(String(message.error)));
+    else
+      pending
+        .get(message.id)
+        ?.reject(Object.assign(new Error(String(message.error)), { kind: message.kind }));
   };
 
   const readOutput = async () => {
@@ -292,7 +312,8 @@ export async function openQaSession(options: OpenQaSessionOptions): Promise<QaSe
       await within(Promise.all([output, errors]));
       channel.kill();
       try {
-        if (stderr) sink.saveEvent?.(runId, { type: "stderr", message: cleanText(stderr) });
+        if (stderr && !options.approved)
+          sink.saveEvent?.(runId, { type: "stderr", message: cleanText(stderr) });
         run.status = failure ? "error" : "success";
         run.errorMessage = failure;
         run.finishedAt = new Date().toISOString();
@@ -356,6 +377,7 @@ export async function openQaSession(options: OpenQaSessionOptions): Promise<QaSe
         id: nextId++,
         op: "init",
         files: snapshot.files,
+        subject: options.subject,
         prepare: profile.prepare,
         target: profile.target,
         redaction,
@@ -389,6 +411,13 @@ export async function openQaSession(options: OpenQaSessionOptions): Promise<QaSe
     snapshotId: snapshot.id,
     redaction,
     close,
+    workspacePaths: () =>
+      serialized(async () => {
+        const paths = z.array(z.string().max(500)).max(1000);
+        return z
+          .object({ added: paths, modified: paths, deleted: paths })
+          .parse(await request({ id: nextId++, op: "workspace", timeoutMs }, timeoutMs));
+      }),
     listTools: () =>
       serialized(async () => {
         tools ??= (await request(
@@ -412,7 +441,7 @@ export async function openQaSession(options: OpenQaSessionOptions): Promise<QaSe
         try {
           call.signal?.throwIfAborted();
           const result = (await request(
-            { id: nextId++, op: "call", name, args, timeoutMs: deadline },
+            { id: nextId++, op: "call", validate: call.validate, name, args, timeoutMs: deadline },
             deadline,
             call.signal,
           )) as { isError?: boolean; content?: unknown; structuredContent?: unknown };
@@ -428,6 +457,7 @@ export async function openQaSession(options: OpenQaSessionOptions): Promise<QaSe
           return {
             isError: true,
             content: [],
+            errorKind: (error as { kind?: QaCallResult["errorKind"] }).kind ?? "execution",
             protocolError: failure ?? String(clean((error as Error).message)),
             latencyMs: latency(),
           };

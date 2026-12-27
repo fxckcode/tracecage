@@ -5,23 +5,40 @@
 import type { RedactionOptions } from "../../redact.js";
 import type { SnapshotFile } from "./snapshot.js";
 
+export interface QaSubject {
+  agent: "claude" | "codex";
+  skill: string;
+  marker: string;
+  fixture?: string;
+  command: string[];
+  config: import("../../adapter.js").GeneratedFile[];
+}
 export type DriverRequest =
   | {
       id: number;
       op: "init";
+      subject?: QaSubject;
       files: SnapshotFile[];
       prepare?: string[];
       target: { command: string; args: string[]; env: Record<string, string> };
       redaction: RedactionOptions;
       timeoutMs: number;
     }
+  | { id: number; op: "workspace"; timeoutMs: number }
   | { id: number; op: "list"; timeoutMs: number }
-  | { id: number; op: "call"; name: string; args: Record<string, unknown>; timeoutMs: number }
+  | {
+      id: number;
+      op: "call";
+      validate?: boolean;
+      name: string;
+      args: Record<string, unknown>;
+      timeoutMs: number;
+    }
   | { id: number; op: "cancel"; target: number };
 
 export type DriverMessage =
   | { id: number; ok: true; result?: unknown }
-  | { id: number; ok: false; error: string }
+  | { id: number; ok: false; error: string; kind?: "json_rpc" | "invalid_args" }
   /** A recorded MCP exchange. */
   | { event: unknown }
   /** The target went away; no further operation can succeed. */

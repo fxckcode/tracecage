@@ -12,3 +12,9 @@ export {
   buildQaDriverBundle,
   planGateway,
 } from "./plan.js";
+export {
+  anthropicHandler,
+  responsesHandler,
+  toolSpec,
+  type ScriptedTool,
+} from "./scripted-model.js";

@@ -7,6 +7,7 @@ export type QaVerdict = "pass" | "fail" | "inconclusive" | "execution_error";
 
 /** Evidence the caller observed outside the target's responses. */
 export interface QaEvidence {
+  workspacePaths?: { added: string[]; modified: string[]; deleted: string[] };
   workspaceDiff?: WorkspaceDiff;
   toolCalls?: { name: string }[];
 }
@@ -169,6 +170,11 @@ export function judgeEvidence(check: QaScenarioCheck, evidence: QaEvidence): Jud
     modified: [...check.modified].sort(),
     deleted: [...check.deleted].sort(),
   };
+  if (evidence.workspacePaths) {
+    const actual = evidence.workspacePaths;
+    for (const paths of Object.values(actual)) paths.sort();
+    return judged(isDeepStrictEqual(actual, expected), expected, actual);
+  }
   const diff = evidence.workspaceDiff;
   if (!diff) return missing(expected, "no workspace diff was supplied");
   const actual = changedPaths(diff);

@@ -127,6 +127,7 @@ bun run tracecage dashboard            # http://127.0.0.1:4319
 | `tracecage init [--force] [--path dir]` | Scaffold a sample `tracecage.yaml` |
 | `tracecage auth <id>` | Agent login inside its isolated Docker volume |
 | `tracecage run [--config f] [--agents a,b] [--concurrency n] [--unredacted]` | Run a scenario; `--agents` runs a comparison batch |
+| `tracecage mcp` / `tracecage qa-json` | [Ask a CLI agent to check local changes](docs/qa-controllers.md) via scoped stdio tools or JSON |
 | `tracecage qa --root <dir> --profile <name> [--input f]` | [Call a stdio MCP's tools directly](#direct-mcp-qa-no-agent) in an offline sandbox, no agent |
 | `tracecage dashboard [--port] [--host]` | Local observability UI (runs, invocations, diffs, logs, batches) |
 | `tracecage diff <run-id>` | Inspect a run's workspace changes |

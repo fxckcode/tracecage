@@ -1,4 +1,5 @@
 ---
+name: proof
 description: TRACECAGE_PLUGIN_DISCOVERED_49. Use when asked to run the TraceCage plugin discovery proof.
 ---
 

@@ -40,6 +40,23 @@ const clock = () => {
 };
 
 describe("benchmark metrics", () => {
+  test("samples expected invalid params rejections against the same checks", async () => {
+    const fake = driver(() => ({
+      isError: true,
+      errorKind: "json_rpc",
+      protocolError: "invalid params",
+    }));
+    const result = await evaluateQaScenario(
+      {
+        ...scenario({ samples: 2, warmup: 0 }),
+        steps: [
+          { id: "read", tool: "read", expect: [{ type: "error", contains: "invalid params" }] },
+        ],
+      },
+      { driver: fake.driver, now: clock() },
+    );
+    expect(result.metrics).toMatchObject({ errors: 0, p50Ms: 1 });
+  });
   test("computes nearest-rank percentiles and throughput, excluding warm-up", async () => {
     const fake = driver();
     const result = await evaluateQaScenario(scenario({ samples: 20, warmup: 5, concurrency: 4 }), {
