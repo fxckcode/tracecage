@@ -16,6 +16,7 @@ import type { DriverMessage, DriverRequest, McpServerConfig } from "@tracecage/c
 import { Ajv } from "ajv";
 import { bridge } from "./bridge.js";
 import { type GatewayConfig, recorderFor, upstreamFor } from "./config.js";
+import { subjectTransport } from "./subject.js";
 
 const run = promisify(execFile);
 const send = (message: DriverMessage) => process.stdout.write(`${JSON.stringify(message)}\n`);
@@ -86,7 +87,7 @@ async function init(request: Extract<DriverRequest, { op: "init" }>): Promise<vo
   const [near, far] = InMemoryTransport.createLinkedPair();
   await bridge(
     far,
-    upstreamFor(server),
+    request.subject ? await subjectTransport(request.subject) : upstreamFor(server),
     recorderFor(config, server, (event) => send({ event })),
   );
   client.onclose = () => {

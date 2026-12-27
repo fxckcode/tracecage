@@ -28,6 +28,7 @@ export interface OpenQaSessionOptions {
   root: string;
   profile: string;
   /** Trusted, frozen inputs prepared by a controller. */
+  subject?: import("./protocol.js").QaSubject;
   approved?: { profile: QaProfile; snapshot: import("./snapshot.js").Snapshot };
   /** Host path of the bundled in-container driver (`buildQaDriverBundle`). */
   driverBundle: string;
@@ -65,7 +66,13 @@ const invocationSchema = z.object({
   createdAt: z.string(),
 });
 
-function createArgs(name: string, profile: QaProfile, expires: number, bundleBytes: number) {
+function createArgs(
+  name: string,
+  profile: QaProfile,
+  expires: number,
+  bundleBytes: number,
+  agent = false,
+) {
   const tmpfs = (path: string, size: string) => [
     "--tmpfs",
     `${path}:rw,exec,uid=1000,gid=1000,size=${size}`,
@@ -90,10 +97,11 @@ function createArgs(name: string, profile: QaProfile, expires: number, bundleByt
     ...tmpfs("/workspace", "256m"),
     ...tmpfs("/tmp", "64m"),
     ...tmpfs("/home/node", "64m"),
+    ...(agent ? tmpfs("/tracecage/agent", "64m") : []),
     "--memory",
-    "512m",
+    agent ? "1536m" : "512m",
     "--memory-swap",
-    "512m",
+    agent ? "1536m" : "512m",
     "--cpus",
     "1",
     "--pids-limit",
@@ -185,7 +193,7 @@ export async function openQaSession(options: OpenQaSessionOptions): Promise<QaSe
     id: runId,
     agent: "qa",
     scenarioName: options.profile,
-    prompt: `direct QA session, snapshot ${snapshot.id}`,
+    prompt: `${options.subject?.agent ?? "direct"} QA session, snapshot ${snapshot.id}`,
     status: "running",
     startedAt: new Date().toISOString(),
     workspaceSrc: realpathSync(options.root),
@@ -206,7 +214,13 @@ export async function openQaSession(options: OpenQaSessionOptions): Promise<QaSe
     });
     await dockerOk(
       docker,
-      createArgs(container, profile, Date.now() + lifetimeMs, Buffer.byteLength(driver)),
+      createArgs(
+        container,
+        profile,
+        Date.now() + lifetimeMs,
+        Buffer.byteLength(driver),
+        !!options.subject,
+      ),
     );
   } catch (error) {
     if (store.getRun(runId)) {
@@ -363,6 +377,7 @@ export async function openQaSession(options: OpenQaSessionOptions): Promise<QaSe
         id: nextId++,
         op: "init",
         files: snapshot.files,
+        subject: options.subject,
         prepare: profile.prepare,
         target: profile.target,
         redaction,

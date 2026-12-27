@@ -14,9 +14,14 @@ import {
 import { buildQaDriverBundle } from "@tracecage/gateway";
 import { z } from "zod";
 
+import { QaError } from "./errors.js";
+import { type Subject, stageSubject, subjectScope } from "./subject.js";
 const session = z.strictObject({ sessionId: z.uuid() });
 export const operations = {
-  qa_plan: z.strictObject({ scenario: qaScenarioSchema.optional() }),
+  qa_plan: z.strictObject({
+    scenario: qaScenarioSchema.optional(),
+    withoutArtifact: z.boolean().optional(),
+  }),
   qa_start: z.strictObject({ planId: z.uuid() }),
   qa_tools: session,
   qa_call: session,
@@ -25,15 +30,12 @@ export const operations = {
   qa_stop: session,
 };
 
-export class QaError extends Error {}
-export function failure(error: unknown) {
-  return { ok: false, code: error instanceof QaError ? error.message : "execution_error" };
-}
-
 export function scope(env: NodeJS.ProcessEnv) {
   const root = env.TRACECAGE_QA_ROOT;
   const name = env.TRACECAGE_QA_PROFILE;
   if (!root || !name) throw new QaError("scope_required");
+  if (env.TRACECAGE_QA_AGENT || env.TRACECAGE_QA_ARTIFACT)
+    return { root: realpathSync(root), name, home: env.TRACECAGE_HOME, ...subjectScope(env) };
   const profile = loadQaProfile(root, name);
   const tools =
     env.TRACECAGE_QA_TOOLS?.split(",")
@@ -45,7 +47,14 @@ export function scope(env: NodeJS.ProcessEnv) {
       profile.target.args.some((a) => a.includes("tracecage")))
   )
     throw new QaError("recursive_target");
-  return { root: realpathSync(root), name, profile, tools, home: env.TRACECAGE_HOME };
+  return {
+    root: realpathSync(root),
+    name,
+    profile,
+    tools,
+    subject: undefined as Subject | undefined,
+    home: env.TRACECAGE_HOME,
+  };
 }
 
 type Scope = ReturnType<typeof scope>;
@@ -53,6 +62,7 @@ interface Plan {
   id: string;
   snapshot: string;
   scenario?: QaScenario;
+  control: boolean;
 }
 
 class Run {
@@ -86,7 +96,7 @@ export class Controller {
   private run?: Run;
   constructor(private readonly policy: Scope) {}
 
-  private preview(scenario?: QaScenario) {
+  private preview(scenario?: QaScenario, control = false) {
     const { root, profile, name, tools } = this.policy;
     const benchmark = scenario?.benchmark;
     if (scenario?.steps.some((step) => !tools.includes(step.tool)))
@@ -94,13 +104,24 @@ export class Controller {
     const calls =
       (scenario?.steps.length ?? 0) + (benchmark ? benchmark.samples + benchmark.warmup : 0);
     if (calls > profile.limits.max_calls) throw new QaError("budget_exceeded");
-    const snapshot = takeSnapshot(root, profile.include).id;
-    this.plan = { id: randomUUID(), snapshot, scenario };
+    const selection = takeSnapshot(root, profile.include);
+    const subject = this.policy.subject;
+    if (control && !subject) throw new QaError("invalid_request");
+    if (subject) {
+      stageSubject(subject, selection, control);
+      if (scenario && (scenario.steps.length !== 1 || benchmark))
+        throw new QaError("invalid_subject_scenario");
+    }
+    const snapshot = selection.id;
+    this.plan = { id: randomUUID(), snapshot, scenario, control };
     return {
       planId: this.plan.id,
       profile: name,
       snapshot,
-      mode: "direct",
+      mode: subject ? "agent" : "direct",
+      agent: subject?.agent,
+      kind: subject?.kind,
+      withoutArtifact: control,
       tools,
       calls,
       limits: profile.limits,
@@ -119,9 +140,13 @@ export class Controller {
     const snapshot = takeSnapshot(root, profile.include);
     if (
       snapshot.id !== plan.snapshot ||
-      JSON.stringify(loadQaProfile(root, name)) !== JSON.stringify(profile)
+      (!this.policy.subject &&
+        JSON.stringify(loadQaProfile(root, name)) !== JSON.stringify(profile))
     )
       throw new QaError("plan_changed");
+    const subject = this.policy.subject
+      ? stageSubject(this.policy.subject, snapshot, plan.control)
+      : undefined;
     const run = new Run(plan, profile.limits.lifetime_seconds);
     this.run = run;
     const cancel = () => void run.stop();
@@ -133,6 +158,7 @@ export class Controller {
           profile: name,
           home,
           driverBundle,
+          subject,
           approved: { profile, snapshot },
           signal: run.abort.signal,
         }),
@@ -168,7 +194,7 @@ export class Controller {
     if (!parsed.success) throw new QaError("invalid_request");
     const args = parsed.data;
     if ("planId" in args) return this.start(args.planId, signal);
-    if (!("sessionId" in args)) return this.preview(args.scenario);
+    if (!("sessionId" in args)) return this.preview(args.scenario, args.withoutArtifact);
     const run = this.run;
     if (!run || args.sessionId !== run.id) throw new QaError("unknown_session");
     if (name === "qa_stop") return run.stop();
@@ -193,11 +219,14 @@ export class Controller {
     try {
       const scenario = run.plan.scenario;
       let invalid = false;
+      let evidence: unknown;
+      const subject = this.policy.subject;
       run.report = await evaluateQaScenario(scenario, {
         driver: {
           listTools: () => target.listTools(),
           async callTool(tool, args, options) {
             const result = await target.callTool(tool, args, { ...options, validate: true });
+            if (subject) evidence = result.structuredContent;
             invalid ||= result.errorKind === "invalid_args";
             return result;
           },
@@ -210,6 +239,38 @@ export class Controller {
           ? async () => ({ workspacePaths: await target.workspacePaths() })
           : undefined,
       });
+      if (subject) {
+        const observed = z
+          .object({
+            discovered: z.boolean(),
+            invoked: z.boolean(),
+            agentWallMs: z.number(),
+            requests: z.number(),
+            error: z.string().optional(),
+          })
+          .safeParse(evidence);
+        const data = observed.data;
+        const verdict =
+          !data || data.error
+            ? "execution_error"
+            : !data.requests
+              ? "inconclusive"
+              : run.plan.control
+                ? data.discovered || data.invoked
+                  ? "fail"
+                  : "pass"
+                : !data.discovered || !data.invoked
+                  ? "inconclusive"
+                  : "pass";
+        run.report.checks.push({
+          step: null,
+          type: "agent",
+          verdict,
+          expected: { agent: subject.agent, artifact: !run.plan.control },
+          actual: data ?? null,
+        });
+        if (verdict !== "pass" && run.report.verdict === "pass") run.report.verdict = verdict;
+      }
       run.abort.signal.throwIfAborted();
       run.state = "complete";
       if (invalid) throw new QaError("invalid_args");

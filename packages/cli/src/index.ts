@@ -21,7 +21,7 @@ import pkg from "../package.json" with { type: "json" };
 import { printComparison, runBatch } from "./batch.js";
 import { readRunDiff } from "./diff-command.js";
 import { runQa } from "./qa-command.js";
-import { failure } from "./qa/controller.js";
+import { failure } from "./qa/errors.js";
 import { bridgeQa, serveQa } from "./qa/transport.js";
 import { authAgent, runAgent } from "./runner.js";
 import { SAMPLE_CONFIG } from "./sample-config.js";

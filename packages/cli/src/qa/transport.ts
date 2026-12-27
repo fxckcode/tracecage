@@ -7,7 +7,8 @@ import {
   McpError,
 } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import { Controller, QaError, failure, operations, scope } from "./controller.js";
+import { Controller, operations, scope } from "./controller.js";
+import { QaError, failure } from "./errors.js";
 
 const descriptions = {
   qa_plan:

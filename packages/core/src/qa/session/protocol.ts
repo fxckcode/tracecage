@@ -5,10 +5,18 @@
 import type { RedactionOptions } from "../../redact.js";
 import type { SnapshotFile } from "./snapshot.js";
 
+export interface QaSubject {
+  agent: "claude" | "codex";
+  skill: string;
+  marker: string;
+  command: string[];
+  config: import("../../adapter.js").GeneratedFile[];
+}
 export type DriverRequest =
   | {
       id: number;
       op: "init";
+      subject?: QaSubject;
       files: SnapshotFile[];
       prepare?: string[];
       target: { command: string; args: string[]; env: Record<string, string> };

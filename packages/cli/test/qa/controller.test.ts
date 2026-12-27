@@ -115,3 +115,85 @@ test.skipIf(!live)(
   },
   60000,
 );
+
+const discovery = resolve(import.meta.dir, "../../../../fixtures/discovery");
+function subject(agent: string, plugin: boolean) {
+  return {
+    ...project(),
+    TRACECAGE_QA_ROOT: discovery,
+    TRACECAGE_QA_AGENT: agent,
+    TRACECAGE_QA_PROFILE: plugin ? "tracecage-plugin-proof-49" : "tracecage-skill-proof-49",
+    TRACECAGE_QA_ARTIFACT: plugin ? "claude-plugin" : "skill",
+    TRACECAGE_QA_KIND: plugin ? "plugin" : "skill",
+    TRACECAGE_QA_SKILL: "proof",
+    TRACECAGE_QA_MARKER: plugin ? "TRACECAGE_PLUGIN_INVOKED_49" : "TRACECAGE_SKILL_INVOKED_49",
+  };
+}
+test("agent policy rejects unsupported bundles and missing invocation markers before launch", async () => {
+  expect(() => scope(subject("codex", true))).toThrow("unsupported_plugin");
+  const env = subject("claude", false);
+  env.TRACECAGE_QA_MARKER = "missing_marker";
+  await expect(new Controller(scope(env)).invoke("qa_plan", {})).rejects.toThrow(
+    "invalid_skill_or_marker",
+  );
+});
+for (const [agent, plugin] of [
+  ["claude", false],
+  ["claude", true],
+  ["codex", false],
+] as const) {
+  test.skipIf(process.env.TRACECAGE_SUBJECT_TESTS !== "1")(
+    `offline ${agent} ${plugin ? "plugin" : "skill"} and clean control`,
+    async () => {
+      const env = subject(agent, plugin);
+      const { client, call } = await connect(env);
+      try {
+        for (const withoutArtifact of [false, true]) {
+          const prompt =
+            agent === "codex" ? "Run $tracecage-skill-proof-49" : "Run the discovery proof";
+          const request = {
+            withoutArtifact,
+            scenario: {
+              version: 1,
+              name: "proof",
+              objective: prompt,
+              checks: [{ type: "workspace" }],
+              steps: [
+                {
+                  id: "use",
+                  tool: "observe",
+                  args: { prompt },
+                  timeoutMs: 60000,
+                  expect: [{ type: "equals", path: "invoked", value: !withoutArtifact }],
+                },
+              ],
+            },
+          };
+          const { planId } = await call("qa_plan", request);
+          const { sessionId } = await call("qa_start", { planId });
+          try {
+            expect(await call("qa_call", { sessionId })).toMatchObject({ verdict: "pass" });
+            expect(await call("qa_report", { sessionId })).toMatchObject({
+              report: {
+                checks: expect.arrayContaining([
+                  expect.objectContaining({
+                    type: "agent",
+                    actual: expect.objectContaining({
+                      discovered: !withoutArtifact,
+                      invoked: !withoutArtifact,
+                    }),
+                  }),
+                ]),
+              },
+            });
+          } finally {
+            expect(await call("qa_stop", { sessionId })).toMatchObject({ stopped: true });
+          }
+        }
+      } finally {
+        await client.close();
+      }
+    },
+    180000,
+  );
+}
