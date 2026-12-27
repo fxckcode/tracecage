@@ -57,6 +57,28 @@ redaction:
 
 `tracecage run --unredacted` turns masking off for debugging and prints a warning.
 
+## Direct QA sessions
+
+`tracecage qa` runs a stdio MCP server with no agent, so the sandbox holds no login.
+
+- The host only reads the files named in the profile's `include`, once, and refuses paths outside
+  the root, links, special files and oversize inputs. Nothing from the project runs on the host.
+- The container has no network, mounts, volumes, published ports or host environment. Its root
+  filesystem is read-only; writable paths are in memory. Memory, CPU, processes, lifetime, call
+  count, argument size and output are bounded. The only channel is the attached stdin and stdout.
+- The only values sent in are the snapshot and the profile's `target.env`. Do not put real
+  credentials there.
+- A session is removed when it closes. If the host process dies, the sandbox stops when its input
+  closes or its lifetime ends, and the next session removes it once expired.
+
+**Evidence is not proof.** The recorder runs inside the sandbox beside the code under test, as the
+same user. Hostile code can forge or suppress recorded calls and tool results. Treat discovery
+metadata, results and traces as untrusted input. Results returned by the programmatic API are not
+redacted; the CLI report and the trace store are.
+
+Out of scope here: remote (HTTP) targets, and skills or plugins that need an agent. Test those with
+`tracecage run`.
+
 ## Local trace removal
 
 `tracecage remove <run-id>` deletes one finished run's local SQLite rows and its artifact
