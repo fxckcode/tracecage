@@ -9,6 +9,7 @@ export interface QaSubject {
   agent: "claude" | "codex";
   skill: string;
   marker: string;
+  fixture?: string;
   command: string[];
   config: import("../../adapter.js").GeneratedFile[];
 }

@@ -83,7 +83,7 @@ class Run {
   async stop(state = "stopped") {
     clearTimeout(this.timer);
     this.state = state;
-    if (this.state === "expired" || !this.report) this.abort.abort();
+    if (state === "expired" || !this.report) this.abort.abort();
     const session = await this.ready?.catch(() => undefined);
     await session?.close();
     return { stopped: true };
@@ -99,6 +99,8 @@ export class Controller {
   private preview(scenario?: QaScenario, control = false) {
     const { root, profile, name, tools } = this.policy;
     const benchmark = scenario?.benchmark;
+    if ([scenario?.target, scenario?.fixture].some((v) => v?.includes("://")))
+      throw new QaError("external_target");
     if (scenario?.steps.some((step) => !tools.includes(step.tool)))
       throw new QaError("tool_denied");
     const calls =
@@ -127,7 +129,7 @@ export class Controller {
       limits: profile.limits,
       network: "none",
       writes: "disposable workspace",
-      fixture: "approved snapshot",
+      fixture: subject?.fixture ?? "approved snapshot",
     };
   }
 

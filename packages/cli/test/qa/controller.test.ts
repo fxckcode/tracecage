@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -197,3 +197,123 @@ for (const [agent, plugin] of [
     180000,
   );
 }
+
+function json(env: ReturnType<typeof project>, request: unknown, validate = false) {
+  const processResult = Bun.spawnSync(
+    [process.execPath, cli, "qa-json", ...(validate ? ["--validate"] : [])],
+    {
+      env: { ...env, PATH: process.env.PATH, HOME: process.env.HOME },
+      stdin: Buffer.from(JSON.stringify(request)),
+      timeout: 30000,
+    },
+  );
+  return JSON.parse(processResult.stdout.toString());
+}
+test("JSON and SDK enforce the same scope before any launch", async () => {
+  const env = project();
+  const { client, call } = await connect(env);
+  try {
+    for (const request of [
+      { scenario, database: "postgres://external.invalid/db" },
+      { scenario, approved: true },
+    ]) {
+      const result = json(env, request);
+      expect(result).toEqual({ ok: false, code: "invalid_request" });
+      expect(await call("qa_plan", request)).toEqual(result);
+    }
+    expect(json(env, { scenario }, true)).toMatchObject({ ok: true, calls: 3, network: "none" });
+  } finally {
+    await client.close();
+  }
+}, 15000);
+test.skipIf(!live)(
+  "JSON shares writes within a plan, starts fresh and leaves no host state",
+  () => {
+    const env = project();
+    const write = {
+      ...scenario,
+      steps: [
+        { id: "write", tool: "set", args: { value: "fixture" }, expect: [{ type: "success" }] },
+        { id: "read", tool: "get", expect: [{ type: "equals", value: "fixture" }] },
+      ],
+      checks: [{ type: "workspace", added: ["state.txt"] }],
+    };
+    const first = json(env, { scenario: write });
+    const second = json(env, { scenario });
+    expect(first.report.verdict).toBe("pass");
+    expect(second.report.verdict).toBe("pass");
+    expect(second.report.traceId).not.toBe(first.report.traceId);
+    expect(second.report.metrics).toBeUndefined();
+    expect(existsSync(join(env.TRACECAGE_QA_ROOT, "state.txt"))).toBe(false);
+  },
+  75000,
+);
+test.skipIf(!live)(
+  "stop interrupts an active call and removes the container",
+  async () => {
+    const env = project();
+    const { client, call } = await connect(env);
+    try {
+      const { planId } = await call("qa_plan", {
+        scenario: {
+          ...scenario,
+          steps: [
+            { id: "pause", tool: "sleep", args: { ms: 9000 }, expect: [{ type: "success" }] },
+          ],
+        },
+      });
+      const { sessionId, traceId } = await call("qa_start", { planId });
+      const pending = call("qa_call", { sessionId });
+      await Bun.sleep(300);
+      expect(await call("qa_status", { sessionId })).toMatchObject({ state: "running" });
+      expect(await call("qa_stop", { sessionId })).toMatchObject({ stopped: true });
+      expect(await pending).toMatchObject({ ok: false });
+      const ps = Bun.spawnSync(["docker", "ps", "-aq", "--filter", `name=tracecage-${traceId}`]);
+      expect(ps.exitCode).toBe(0);
+      expect(ps.stdout.toString().trim()).toBe("");
+    } finally {
+      await client.close();
+    }
+  },
+  30000,
+);
+
+test("SDK and JSON report an unavailable Docker daemon without exposing its address", async () => {
+  const env = {
+    ...project(),
+    DOCKER_HOST: `unix://${tmpdir()}/offline-${crypto.randomUUID()}.sock`,
+  };
+  const { client, call } = await connect(env);
+  try {
+    const { planId } = await call("qa_plan", { scenario });
+    const error = { ok: false, code: "docker_unavailable" };
+    expect(await call("qa_start", { planId })).toEqual(error);
+    expect(json(env, { scenario })).toEqual(error);
+  } finally {
+    await client.close();
+  }
+}, 15000);
+
+test.skipIf(!live)(
+  "expired sessions cannot be reused",
+  async () => {
+    const env = project();
+    const path = join(env.TRACECAGE_QA_ROOT, "tracecage.qa.yaml");
+    writeFileSync(
+      path,
+      readFileSync(path, "utf8").replace("lifetime_seconds: 120", "lifetime_seconds: 12"),
+    );
+    const { client, call } = await connect(env);
+    try {
+      const { planId } = await call("qa_plan", { scenario });
+      const { sessionId, expires } = await call("qa_start", { planId });
+      expect(typeof expires).toBe("number");
+      await Bun.sleep(Number(expires) - Date.now() + 200);
+      expect(await call("qa_call", { sessionId })).toEqual({ ok: false, code: "expired" });
+      expect(await call("qa_stop", { sessionId })).toMatchObject({ stopped: true });
+    } finally {
+      await client.close();
+    }
+  },
+  30000,
+);

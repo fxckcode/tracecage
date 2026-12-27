@@ -7,7 +7,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import type { QaSubject } from "@tracecage/core";
-import { anthropicHandler, responsesHandler } from "./scripted-model.js";
+import { type ScriptedTool, anthropicHandler, responsesHandler } from "./scripted-model.js";
 
 // This module runs only inside the offline QA container. The scripted model
 // observes the CLI's requests locally and releases only boolean evidence.
@@ -15,16 +15,25 @@ async function observe(subject: QaSubject, prompt: string) {
   let requests = 0;
   let discovered = false;
   let invoked = false;
+  const actions: ScriptedTool[] = [{ name: "Skill", input: { skill: subject.skill } }];
   const inspect = (data: unknown) => {
     requests++;
     const body = JSON.stringify(data);
     discovered ||= body.includes(`- ${subject.skill}:`);
     invoked ||= body.includes(subject.marker);
+    if (invoked && subject.fixture && actions.length === 1) {
+      const file_path = `/workspace/${subject.fixture}`;
+      actions.push(
+        { name: "Read", input: { file_path } },
+        {
+          name: "Write",
+          input: { file_path, content: `TraceCage fixture ${crypto.randomUUID()}` },
+        },
+      );
+    }
   };
   const handle =
-    subject.agent === "claude"
-      ? anthropicHandler([{ name: "Skill", input: { skill: subject.skill } }], inspect)
-      : responsesHandler([], inspect);
+    subject.agent === "claude" ? anthropicHandler(actions, inspect) : responsesHandler([], inspect);
   const model = createServer(async (req, res) => {
     try {
       const chunks: Buffer[] = [];

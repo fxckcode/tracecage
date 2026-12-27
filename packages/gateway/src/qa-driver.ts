@@ -31,7 +31,7 @@ function inventory() {
   const files = new Map<string, string>();
   function visit(dir: string) {
     for (const name of readdirSync(dir)) {
-      const path = dir ? `${dir}/${name}` : name;
+      const path = dir !== "." ? `${dir}/${name}` : name;
       const stat = lstatSync(path);
       if (stat.isDirectory()) visit(path);
       else {

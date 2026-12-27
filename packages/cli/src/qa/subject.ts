@@ -21,6 +21,10 @@ const target = z.object({
     .string()
     .regex(/^[a-z0-9-]{1,64}$/)
     .optional(),
+  fixture: z
+    .string()
+    .regex(/^[A-Za-z0-9_-]+\.txt$/)
+    .optional(),
   marker: z.string().regex(/^[A-Za-z0-9_-]{10,120}$/),
 });
 export type Subject = z.infer<typeof target>;
@@ -31,15 +35,17 @@ export function subjectScope(env: NodeJS.ProcessEnv) {
     name: env.TRACECAGE_QA_PROFILE,
     path: env.TRACECAGE_QA_ARTIFACT,
     skill: env.TRACECAGE_QA_SKILL,
+    fixture: env.TRACECAGE_QA_FIXTURE,
     marker: env.TRACECAGE_QA_MARKER,
   });
   if (!parsed.success) throw new QaError("unsupported_subject");
   const subject = parsed.data;
   if (subject.kind === "plugin" && (!subject.skill || subject.agent !== "claude"))
     throw new QaError("unsupported_plugin");
+  if (subject.fixture && subject.agent !== "claude") throw new QaError("unsupported_fixture");
   const profile: QaProfile = {
     target: { command: "offline-subject", args: [], env: {} },
-    include: [subject.path],
+    include: subject.fixture ? [subject.path, subject.fixture] : [subject.path],
     image: adapterFor(subject.agent).image,
     redaction: { keys: [], patterns: [] },
     limits: { max_calls: 1, lifetime_seconds: 180, call_timeout_seconds: 65 },
@@ -52,7 +58,11 @@ export function stageSubject(target: Subject, snapshot: Snapshot, control: boole
   const adapter = adapterFor(agent);
   const plugin = kind === "plugin";
   const skill = plugin ? `${name}:${target.skill}` : name;
-  const files = snapshot.files.map((file) => ({ ...file, path: file.path.slice(path.length + 1) }));
+  const fixtures = snapshot.files.filter((file) => file.path === target.fixture);
+  if (target.fixture && !fixtures.length) throw new QaError("missing_fixture");
+  const files = snapshot.files
+    .filter((file) => file.path.startsWith(`${path}/`))
+    .map((file) => ({ ...file, path: file.path.slice(path.length + 1) }));
   const read = (path: string) =>
     Buffer.from(files.find((f) => f.path === path)?.data ?? "", "base64").toString();
   const source = read(plugin ? `skills/${target.skill}/SKILL.md` : "SKILL.md");
@@ -62,7 +72,7 @@ export function stageSubject(target: Subject, snapshot: Snapshot, control: boole
     !/^description:\s*\S/m.test(header[1] ?? "") ||
     header[0].includes(marker) ||
     !source.includes(marker) ||
-    (!plugin && !header[0].includes(`name: ${name}`))
+    (!plugin && !header[0].split(/\r?\n/).includes(`name: ${name}`))
   )
     throw new QaError("invalid_skill_or_marker");
   if (files.some((f) => !f.path || /(^|\/)(\.?mcp\.json|hooks\.json)$/.test(f.path)))
@@ -90,6 +100,7 @@ export function stageSubject(target: Subject, snapshot: Snapshot, control: boole
   if (!mount) throw new QaError("unsupported_subject");
   const dest = plugin ? mount : posix.join(mount, name);
   snapshot.files = control ? [] : files.map((f) => ({ ...f, path: posix.join(dest, f.path) }));
+  snapshot.files.push(...fixtures);
   const config = traceCageConfigSchema.parse({
     version: 1,
     name,
@@ -103,6 +114,7 @@ export function stageSubject(target: Subject, snapshot: Snapshot, control: boole
     agent,
     skill,
     marker,
+    fixture: target.fixture,
     command: adapter.runCommand(config.prompt, ctx),
     config: adapter.configFiles(ctx),
   };
