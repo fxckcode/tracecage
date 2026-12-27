@@ -159,21 +159,27 @@ export async function evaluateQaScenario(
   let broken = false;
   const calls: { name: string }[] = [];
 
+  const invoke = async (step: QaStep): Promise<QaCallResult> => {
+    const response = await abortable(
+      driver.callTool(step.tool, step.args, { signal, timeoutMs: step.timeoutMs }),
+      signal,
+    );
+    signal?.throwIfAborted();
+    if (response.errorKind === "json_rpc" && step.expect.some((check) => check.type === "error")) {
+      return {
+        ...response,
+        protocolError: undefined,
+        content: [{ type: "text", text: response.protocolError }],
+      };
+    }
+    return response;
+  };
+
   const call = async (step: QaStep): Promise<QaCallResult | string> => {
     if (signal?.aborted) return "cancelled";
     calls.push({ name: step.tool });
     try {
-      const response = await abortable(
-        driver.callTool(step.tool, step.args, { signal, timeoutMs: step.timeoutMs }),
-        signal,
-      );
-      if (signal?.aborted) return "cancelled";
-      if (
-        response.errorKind === "json_rpc" &&
-        step.expect.some((check) => check.type === "error")
-      ) {
-        return { ...response, content: [{ type: "text", text: response.protocolError }] };
-      }
+      const response = await invoke(step);
       return response.protocolError ?? response;
     } catch (error) {
       return signal?.aborted ? "cancelled" : message(error);
@@ -231,11 +237,7 @@ export async function evaluateQaScenario(
       ? await runBenchmark(benchmark, {
           signal,
           now: options.now ?? (() => performance.now()),
-          invoke: () =>
-            abortable(
-              driver.callTool(step.tool, step.args, { signal, timeoutMs: step.timeoutMs }),
-              signal,
-            ),
+          invoke: () => invoke(step),
           accept: (response) =>
             step.expect.every(
               (check) => judgeResponse(check, response, expectsError).verdict === "pass",
