@@ -204,8 +204,9 @@ base_url = "${model.url}/v1"
 wire_api = "responses"
 [mcp_servers.tracecage]
 default_tools_approval_mode = "approve"
-command = "${binary}"
-args = ["mcp"]
+# Named through Bun because Codex on Windows cannot execute a script by its shebang.
+command = ${JSON.stringify(process.execPath)}
+args = ${JSON.stringify([binary, "mcp"])}
 [mcp_servers.tracecage.env]
 ${Object.entries(policy)
   .map(([k, v]) => `${k} = ${JSON.stringify(v)}`)

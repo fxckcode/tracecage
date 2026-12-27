@@ -15,7 +15,9 @@ test("native manifests share a single skill and one local stdio registration", a
   expect((await read("mcp.json")).mcpServers).toEqual({
     tracecage: { type: "stdio", command: "tracecage", args: ["mcp"] },
   });
-  const files = Array.from(new Bun.Glob("**/SKILL.md").scanSync({ cwd: root }));
+  const files = Array.from(new Bun.Glob("**/SKILL.md").scanSync({ cwd: root }), (file) =>
+    file.replaceAll("\\", "/"),
+  );
   expect(files).toEqual(["skills/tracecage-qa/SKILL.md"]);
   const skill = await Bun.file(resolve(root, files[0] as string)).text();
   expect(skill).toStartWith("---\nname: tracecage-qa\ndescription:");
