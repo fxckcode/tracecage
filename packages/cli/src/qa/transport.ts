@@ -67,7 +67,12 @@ export async function serveQa(env: NodeJS.ProcessEnv) {
 
 export async function bridgeQa(env: NodeJS.ProcessEnv, validate: boolean) {
   let controller: Controller | undefined;
-  const close = () => void controller?.close();
+  const cancel = new AbortController();
+  const close = () => {
+    cancel.abort();
+    process.stdin.destroy();
+    void controller?.close();
+  };
   process.once("SIGTERM", close);
   process.once("SIGINT", close);
   try {
@@ -79,6 +84,7 @@ export async function bridgeQa(env: NodeJS.ProcessEnv, validate: boolean) {
       if (bytes > 65536) throw new QaError("invalid_request");
       chunks.push(chunk);
     }
+    if (cancel.signal.aborted) throw new QaError("cancelled");
     let request: unknown;
     try {
       request = JSON.parse(Buffer.concat(chunks).toString());
@@ -87,12 +93,15 @@ export async function bridgeQa(env: NodeJS.ProcessEnv, validate: boolean) {
     }
     const plan = await controller.invoke("qa_plan", request);
     if (validate) return { ok: true, ...plan };
-    const start = await controller.invoke("qa_start", { planId: plan.planId });
+    const start = await controller.invoke("qa_start", { planId: plan.planId }, cancel.signal);
     const session = { sessionId: start.sessionId };
     const tools = await controller.invoke("qa_tools", session);
     if (!Object.hasOwn(request as object, "scenario")) return { ok: true, ...tools };
     await controller.invoke("qa_call", session);
     return { ok: true, ...(await controller.invoke("qa_report", session)) };
+  } catch (error) {
+    if (cancel.signal.aborted) throw new QaError("cancelled");
+    throw error;
   } finally {
     await controller?.close();
     process.off("SIGTERM", close);
