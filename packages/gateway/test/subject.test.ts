@@ -47,6 +47,12 @@ test("a marker already in the first request without the action is not an invocat
   });
 });
 
+test("a path that contains the skill name is not an invocation", async () => {
+  expect(
+    await observe("Check skills/probe-skill", [`- probe-skill: proof ${marker}`]),
+  ).toMatchObject({ invoked: false, contaminated: true });
+});
+
 test("an explicit invocation in the prompt may load the body in the first request", async () => {
   expect(await observe("Run /probe-skill", [`- probe-skill: proof ${marker}`])).toMatchObject({
     invoked: true,

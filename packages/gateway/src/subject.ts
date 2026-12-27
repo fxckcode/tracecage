@@ -17,7 +17,8 @@ async function observe(subject: QaSubject, prompt: string) {
   let invoked = false;
   let contaminated = false;
   // Only a prompt that names the skill may bring its body into the very first request.
-  const explicit = [`$${subject.skill}`, `/${subject.skill}`].some((name) => prompt.includes(name));
+  // A path such as `dir/name` is not an invocation. Skill names hold no regex characters.
+  const explicit = new RegExp(`(^|\\s)[$/]${subject.skill}(?![\\w-])`).test(prompt);
   const actions: ScriptedTool[] = [{ name: "Skill", input: { skill: subject.skill } }];
   const inspect = (data: unknown) => {
     requests++;
