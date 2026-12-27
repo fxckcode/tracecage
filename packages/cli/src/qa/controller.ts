@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { realpathSync } from "node:fs";
+import { realpathSync, rmSync } from "node:fs";
+import { dirname } from "node:path";
 import {
   type QaResult,
   type QaScenario,
@@ -162,17 +163,21 @@ export class Controller {
     const cancel = () => void run.stop();
     signal?.addEventListener("abort", cancel, { once: true });
     try {
-      run.ready = buildQaDriverBundle().then((driverBundle) =>
-        openQaSession({
-          root,
-          profile: name,
-          home,
-          driverBundle,
-          subject,
-          approved: { profile, snapshot },
-          signal: run.abort.signal,
-        }),
-      );
+      run.ready = buildQaDriverBundle().then(async (driverBundle) => {
+        try {
+          return await openQaSession({
+            root,
+            profile: name,
+            home,
+            driverBundle,
+            subject,
+            approved: { profile, snapshot },
+            signal: run.abort.signal,
+          });
+        } finally {
+          rmSync(dirname(driverBundle), { recursive: true, force: true });
+        }
+      });
       const target = await run.ready;
       run.abort.signal.throwIfAborted();
       run.state = "ready";
