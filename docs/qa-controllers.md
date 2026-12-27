@@ -114,7 +114,7 @@ docker build -t tracecage/codex:0.180.0 docker/codex
 TRACECAGE_DOCKER_TESTS=1 TRACECAGE_CLIENT_TESTS=1 TRACECAGE_SUBJECT_TESTS=1 bun test packages/cli/test/qa
 ```
 
-Ubuntu 22.04, Bun 1.5.0, MCP SDK 1.32.3 (latest supported protocol 2025-11-25). Scripted controller tests verify tool routing, dashboard store calls by trace ID and teardown. They prescribe the model's choices. Natural language selection, including asking about an ambiguous target and staying idle for an explanation, remains untested with live providers. On Windows 11 the bare, standalone and Codex routes pass, and the bundled plugin route fails: its `tracecage` command does not resolve to a script there.
+Ubuntu 22.04, Bun 1.5.0, MCP SDK 1.32.3 (latest supported protocol 2025-11-25). Scripted controller tests verify tool routing, dashboard store calls by trace ID and teardown. They prescribe the model's choices. Natural language selection, including asking about an ambiguous target and staying idle for an explanation, remains untested with live providers. On Windows 11 the bare, standalone and Codex routes pass, and the bundled plugin smoke test fails. That test provides `tracecage` as a link to a script, so the bundle on Windows is unverified.
 
 | Controller or probe | Route and discovery | Execution and cleanup |
 | --- | --- | --- |
