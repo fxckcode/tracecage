@@ -9,5 +9,6 @@ export {
   GATEWAY_CONFIG,
   type GatewayPlan,
   buildGatewayBundle,
+  buildQaDriverBundle,
   planGateway,
 } from "./plan.js";

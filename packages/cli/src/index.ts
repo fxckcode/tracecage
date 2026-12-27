@@ -20,6 +20,7 @@ import { Command } from "commander";
 import pkg from "../package.json" with { type: "json" };
 import { printComparison, runBatch } from "./batch.js";
 import { readRunDiff } from "./diff-command.js";
+import { runQa } from "./qa-command.js";
 import { authAgent, runAgent } from "./runner.js";
 import { SAMPLE_CONFIG } from "./sample-config.js";
 
@@ -194,6 +195,37 @@ export function createProgram(programOptions: CreateProgramOptions = {}): Comman
         }
       },
     );
+
+  program
+    .command("qa")
+    .description("Test a local stdio MCP server in a disposable offline sandbox, without an agent")
+    .requiredOption("--root <dir>", "project root you authorize; it holds tracecage.qa.yaml")
+    .requiredOption("--profile <name>", "test profile from tracecage.qa.yaml")
+    .option(
+      "--input <file>",
+      'JSON steps {"steps":[{"tool":"name","args":{}}]}, max 64 KiB; "-" reads stdin',
+    )
+    .action(async (options: { root: string; profile: string; input?: string }) => {
+      const abort = new AbortController();
+      const interrupt = () => abort.abort();
+      process.once("SIGINT", interrupt);
+      process.once("SIGTERM", interrupt);
+      try {
+        const { report, failed } = await runQa({
+          ...options,
+          signal: abort.signal,
+          env: programOptions.env,
+        });
+        console.log(JSON.stringify(report, null, 2));
+        if (failed) process.exitCode = 1;
+      } catch (error) {
+        console.error(error instanceof Error ? error.message : String(error));
+        process.exitCode = 1;
+      } finally {
+        process.off("SIGINT", interrupt);
+        process.off("SIGTERM", interrupt);
+      }
+    });
 
   program
     .command("dashboard")

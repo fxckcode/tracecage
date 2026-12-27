@@ -57,18 +57,18 @@ export function planGateway(
 }
 
 /**
- * Bundles the in-container gateway into a single Node module and returns its host path.
+ * Bundles an in-container entry point into a single Node module and returns its host path.
  * Runs `bun build` in a child process: in-process `Bun.build` fails on Windows once the
  * process has spawned many subprocesses, which a multi-agent run does.
  */
-export async function buildGatewayBundle(): Promise<string> {
-  const bundle = join(mkdtempSync(join(tmpdir(), "tracecage-gateway-")), "gateway.mjs");
-  const prebuilt = join(import.meta.dir, "gateway.mjs");
+async function bundleEntry(source: string, output: string): Promise<string> {
+  const bundle = join(mkdtempSync(join(tmpdir(), "tracecage-gateway-")), output);
+  const prebuilt = join(import.meta.dir, output);
   if (existsSync(prebuilt)) {
     copyFileSync(prebuilt, bundle);
     return bundle;
   }
-  const entry = join(import.meta.dir, "main.ts");
+  const entry = join(import.meta.dir, source);
   const child = Bun.spawn(
     [process.execPath, "build", entry, "--target=node", `--outfile=${bundle}`],
     { stdout: "pipe", stderr: "pipe" },
@@ -77,3 +77,8 @@ export async function buildGatewayBundle(): Promise<string> {
   if (exitCode !== 0) throw new Error(`gateway build failed: ${errors}`);
   return bundle;
 }
+
+export const buildGatewayBundle = () => bundleEntry("main.ts", "gateway.mjs");
+
+/** The driver `openQaSession` runs inside a QA sandbox. */
+export const buildQaDriverBundle = () => bundleEntry("qa-driver.ts", "qa-driver.mjs");
