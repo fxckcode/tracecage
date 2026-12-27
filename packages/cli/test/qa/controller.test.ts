@@ -57,6 +57,15 @@ test("closed scope, single-use plan, independent connections and bounded request
   await expect(a.invoke("qa_start", { planId })).rejects.toThrow("plan_changed");
   await expect(a.invoke("qa_start", { planId })).rejects.toThrow("invalid_plan");
 });
+test("replanning refreshes the named profile after a budget edit", async () => {
+  const env = project();
+  const controller = new Controller(scope(env));
+  const { planId } = await controller.invoke("qa_plan", { scenario });
+  const file = join(env.TRACECAGE_QA_ROOT, "tracecage.qa.yaml");
+  writeFileSync(file, readFileSync(file, "utf8").replace("max_calls: 50", "max_calls: 2"));
+  await expect(controller.invoke("qa_start", { planId })).rejects.toThrow("plan_changed");
+  await expect(controller.invoke("qa_plan", { scenario })).rejects.toThrow("budget_exceeded");
+});
 async function connect(env: ReturnType<typeof project>) {
   const client = new Client({ name: "controller", version: "1" });
   await client.connect(

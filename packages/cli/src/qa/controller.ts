@@ -30,23 +30,28 @@ export const operations = {
   qa_stop: session,
 };
 
-export function scope(env: NodeJS.ProcessEnv) {
-  const root = env.TRACECAGE_QA_ROOT;
-  const name = env.TRACECAGE_QA_PROFILE;
-  if (!root || !name) throw new QaError("scope_required");
-  if (env.TRACECAGE_QA_AGENT || env.TRACECAGE_QA_ARTIFACT)
-    return { root: realpathSync(root), name, home: env.TRACECAGE_HOME, ...subjectScope(env) };
+function directProfile(root: string, name: string) {
   const profile = loadQaProfile(root, name);
-  const tools =
-    env.TRACECAGE_QA_TOOLS?.split(",")
-      .map((s) => s.trim())
-      .filter(Boolean) ?? [];
   if (
     /^tracecage(?:\.exe)?$/i.test(profile.target.command.split(/[\\/]/).pop() ?? "") ||
     (profile.target.args.includes("mcp") &&
       profile.target.args.some((a) => a.includes("tracecage")))
   )
     throw new QaError("recursive_target");
+  return profile;
+}
+
+export function scope(env: NodeJS.ProcessEnv) {
+  const root = env.TRACECAGE_QA_ROOT;
+  const name = env.TRACECAGE_QA_PROFILE;
+  if (!root || !name) throw new QaError("scope_required");
+  if (env.TRACECAGE_QA_AGENT || env.TRACECAGE_QA_ARTIFACT)
+    return { root: realpathSync(root), name, home: env.TRACECAGE_HOME, ...subjectScope(env) };
+  const profile = directProfile(root, name);
+  const tools =
+    env.TRACECAGE_QA_TOOLS?.split(",")
+      .map((s) => s.trim())
+      .filter(Boolean) ?? [];
   return {
     root: realpathSync(root),
     name,
@@ -59,6 +64,7 @@ export function scope(env: NodeJS.ProcessEnv) {
 
 type Scope = ReturnType<typeof scope>;
 interface Plan {
+  profile: Scope["profile"];
   id: string;
   snapshot: string;
   scenario?: QaScenario;
@@ -97,7 +103,8 @@ export class Controller {
   constructor(private readonly policy: Scope) {}
 
   private preview(scenario?: QaScenario, control = false) {
-    const { root, profile, name, tools } = this.policy;
+    const { root, name, tools } = this.policy;
+    const profile = this.policy.subject ? this.policy.profile : directProfile(root, name);
     const benchmark = scenario?.benchmark;
     if ([scenario?.target, scenario?.fixture].some((v) => v?.includes("://")))
       throw new QaError("external_target");
@@ -115,7 +122,7 @@ export class Controller {
         throw new QaError("invalid_subject_scenario");
     }
     const snapshot = selection.id;
-    this.plan = { id: randomUUID(), snapshot, scenario, control };
+    this.plan = { id: randomUUID(), profile, snapshot, scenario, control };
     return {
       planId: this.plan.id,
       profile: name,
@@ -138,7 +145,8 @@ export class Controller {
     if (!plan || plan.id !== planId) throw new QaError("invalid_plan");
     if (this.run && !["stopped", "expired"].includes(this.run.state)) throw new QaError("busy");
     this.plan = undefined;
-    const { root, profile, name, home } = this.policy;
+    const { root, name, home } = this.policy;
+    const { profile } = plan;
     const snapshot = takeSnapshot(root, profile.include);
     if (
       snapshot.id !== plan.snapshot ||
