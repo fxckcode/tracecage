@@ -22,6 +22,8 @@ import { subjectTransport } from "./subject.js";
 const run = promisify(execFile);
 const send = (message: DriverMessage) => process.stdout.write(`${JSON.stringify(message)}\n`);
 const running = new Map<number, AbortController>();
+/** Marks an error object the target itself sent, which nothing it sends can imitate. */
+const fromServer = {};
 const client = new Client({ name: "tracecage-qa", version: "1" });
 let closing = false;
 const schemas = new Map<string, object>();
@@ -95,6 +97,12 @@ async function init(request: Extract<DriverRequest, { op: "init" }>): Promise<vo
     if (!closing) send({ closed: "the target closed the connection" });
   };
   await client.connect(near, { timeout: request.timeoutMs });
+  // The SDK client raises invalid params too, e.g. for a result that breaks its output schema.
+  const receive = near.onmessage;
+  near.onmessage = (message, extra) => {
+    if ("error" in message && message.error.code === -32602) message.error.data = fromServer;
+    receive?.(message, extra);
+  };
 }
 
 async function handle(request: DriverRequest): Promise<unknown> {
@@ -151,7 +159,7 @@ lines.on("line", (line) => {
         id: request.id,
         ok: false,
         error: error.message,
-        kind: error instanceof McpError && error.code === -32602 ? "json_rpc" : error.kind,
+        kind: error instanceof McpError && error.data === fromServer ? "json_rpc" : error.kind,
       }),
   );
 });
