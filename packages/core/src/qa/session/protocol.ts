@@ -6,7 +6,8 @@ import type { RedactionOptions } from "../../redact.js";
 import type { SnapshotFile } from "./snapshot.js";
 
 export interface QaSubject {
-  agent: "claude" | "codex";
+  agent: import("../../config.js").AgentId;
+  api: "anthropic" | "responses";
   skill: string;
   marker: string;
   fixture?: string;

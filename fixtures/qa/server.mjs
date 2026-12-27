@@ -39,6 +39,7 @@ async function call(name, args) {
     return {
       text: JSON.stringify({
         env: Object.keys(process.env),
+        container: existsSync("/.dockerenv"),
         present: paths.filter(existsSync),
         network: await reachable("http://1.1.1.1/"),
         host: await reachable(`http://host.docker.internal:${args.port}/`),

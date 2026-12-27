@@ -76,9 +76,9 @@ Tool failures carry `isError` and `{ok:false,code}`. Never replay a write automa
 | `not_ready` | The session is still starting, or there is no report yet |
 | `not_callable` | The sequence already ran, or the plan has no scenario |
 | `unsupported_target` | The target could not run the scenario, for example it lacks a planned tool |
-| `unsupported_subject` | The agent mode variables are incomplete or malformed, or the adapter lacks the artifact type |
-| `unsupported_plugin` | Plugin subjects need the Claude adapter and `TRACECAGE_QA_SKILL` |
-| `unsupported_fixture` | Fixture files work only with the Claude adapter |
+| `unsupported_subject` | The agent mode variables are incomplete or malformed, or the adapter declares no offline QA support or lacks the artifact type |
+| `unsupported_plugin` | Plugin subjects need an adapter with plugin support (Claude) and `TRACECAGE_QA_SKILL` |
+| `unsupported_fixture` | Fixture files need an adapter with fixture support (Claude) |
 | `unsupported_hooks` | A `hooks.json` file or `hooks` frontmatter is present |
 | `missing_artifact` | The artifact path or its `SKILL.md` does not exist |
 | `unsafe_artifact` | The artifact is a link, a special or oversized file, a credential path or otherwise refused |
@@ -91,7 +91,7 @@ Tool failures carry `isError` and `{ok:false,code}`. Never replay a write automa
 
 ## Test a skill or plugin inside Docker
 
-In a separate shell select the sandbox adapter independently of the controller. Use the discovery fixture with the matching local image.
+In a separate shell select the sandbox adapter independently of the controller. An adapter can be selected when it declares `qa` support in the registry (today `claude` and `codex`); `opencode` and `agy` answer `unsupported_subject` before anything starts. Use the discovery fixture with the matching local image.
 
 ```sh
 export TRACECAGE_QA_ROOT="$PWD/fixtures/discovery"
@@ -114,15 +114,23 @@ docker build -t tracecage/codex:0.180.0 docker/codex
 TRACECAGE_DOCKER_TESTS=1 TRACECAGE_CLIENT_TESTS=1 TRACECAGE_SUBJECT_TESTS=1 bun test packages/cli/test/qa
 ```
 
-Ubuntu 22.04, Bun 1.5.0, MCP SDK 1.32.3 (latest supported protocol 2025-11-25). Scripted controller tests verify tool routing, dashboard store calls by trace ID and teardown. They prescribe the model's choices. Natural language selection, including asking about an ambiguous target and staying idle for an explanation, remains untested with live providers. On Windows 11 the bare, standalone and Codex routes pass, and the bundled plugin smoke test fails. That test provides `tracecage` as a link to a script, so the bundle on Windows is unverified.
+Verified on Windows 11 with Bun 1.3.12, Docker and MCP SDK 1.32.3. Scripted controller tests run Claude Code and Codex through the same routes: the Spanish examples, a missing server, malformed output, a registration that names no target, and an explanation-only request. They check that nothing reaches a stand-in external database, that no secret from the project's `.env` shows in the transcript or the dashboard, that no session container is left, and that the dashboard serves the reported trace. They prescribe the model's choices. Natural language selection, including asking about an ambiguous target and staying idle for an explanation, remains untested with live providers.
 
-| Controller or probe | Route and discovery | Execution and cleanup |
-| --- | --- | --- |
-| [Claude Code](https://code.claude.com/docs/en/plugins-reference) 2.1.357 | Bare, .claude/skills/, native plugin via --plugin-dir, strict validation | Direct checks passed on all three. Bare controller also drove Codex skill and Claude plugin. Stop confirmed |
-| [Codex](https://developers.openai.com/codex/skills/) 0.180.0 | Bare stdio tested. .agents/skills/ and Agent Plugins installer untested | Direct passed and stopped. Codex skill subject tested separately |
-| [OpenCode](https://opencode.ai/docs/mcp-servers/) | Config only, stdio plus .opencode/skills/ | Installation, discovery, execution and removal untested |
-| [agy](https://antigravity.google/docs/build-plugins/) | Config only, .agents/skills/ or Agent Plugins | Installation, discovery, execution and removal untested |
-| [Inspector](https://modelcontextprotocol.io/docs/2026-07-28/tools/inspector/protocol-eras) 2.21.0 | --protocol-era legacy | Listed tools, planned, rejected missing session ID and exited. SDK test covers full Docker lifecycle |
-| Inspector 2.21.0 | --protocol-era modern | 2026-07-28 negotiation failed before discovery |
+| Client | Bare MCP | Standalone skill | Native plugin | Agent-mode sandbox |
+| --- | --- | --- | --- | --- |
+| [Claude Code](https://code.claude.com/docs/en/plugins-reference) 2.1.357 | Tested end to end | Tested end to end | Tested: `--plugin-dir` end to end; marketplace install and uninstall | Tested: skills and plugins |
+| [Codex](https://developers.openai.com/codex/skills/) 0.180.0 | Tested end to end | `.agents/skills/`, untested | Tested: marketplace install, MCP registration and removal. No model run through it | Tested: skills |
+| [OpenCode](https://opencode.ai/docs/mcp-servers/) 2.6.7 | Checked by hand: server connects | Checked by hand: `.opencode/skills/` discovered | None; use skill plus MCP | Not supported |
+| [agy](https://antigravity.google/docs/build-plugins/) 1.6.4 | Config only | `.agents/skills/`, untested | Tested: install, listing and uninstall. No model run through it | Not supported |
 
-The shared Agent Plugins 1.0.0 manifests passed [plugin](https://agent-plugins.org/schemas/1.0.0/plugin.schema.json) and [MCP](https://agent-plugins.org/schemas/1.0.0/mcp.schema.json) schema validation. Catalog installation is client-specific.
+"Not supported" means the adapter declares no offline QA support, so planning answers `unsupported_subject`. The OpenCode checks used no model; its removal means deleting the server entry and the skill folder.
+
+OpenCode 2 registers servers under `mcp.servers`:
+
+```json
+{"mcp":{"servers":{"tracecage":{"type":"local","command":["tracecage","mcp"],"environment":{"TRACECAGE_QA_ROOT":"/absolute/project","TRACECAGE_QA_PROFILE":"default","TRACECAGE_QA_TOOLS":"version,set,get"}}}}}
+```
+
+The [Inspector](https://modelcontextprotocol.io/docs/2026-07-28/tools/inspector/protocol-eras) 2.21.0 was checked by hand: with `--protocol-era legacy` it listed the tools and planned; with `modern`, 2026-07-28 negotiation failed before discovery.
+
+The shared Agent Plugins 1.0.0 manifests passed [plugin](https://agent-plugins.org/schemas/1.0.0/plugin.schema.json) and [MCP](https://agent-plugins.org/schemas/1.0.0/mcp.schema.json) schema validation.

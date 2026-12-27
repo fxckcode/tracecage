@@ -13,6 +13,7 @@ for (const body of ${JSON.stringify(bodies)})
 async function observe(prompt: string, contents: string[]) {
   const subject: QaSubject = {
     agent: "claude",
+    api: "anthropic",
     skill: "probe-skill",
     marker,
     command: [

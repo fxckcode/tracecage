@@ -277,3 +277,48 @@ test.skipIf(!subjects)(
   },
   180000,
 );
+
+test.skipIf(!subjects)(
+  "an ignored skill is inconclusive and the report carries no auth data or diff",
+  async () => {
+    const env = { ...agentProject(), TRACECAGE_QA_AGENT: "codex" };
+    const controller = new Controller(scope(env));
+    try {
+      // The prompt never names the skill, so Codex lists it but does not load its body.
+      const { sessionId } = await session(
+        controller,
+        scenario("observe", { prompt: "Say hello" }, 60000),
+      );
+      expect(await controller.invoke("qa_call", { sessionId })).toMatchObject({
+        verdict: "inconclusive",
+      });
+      const report = JSON.stringify(await controller.invoke("qa_report", { sessionId }));
+      expect(report).toContain('"discovered":true');
+      expect(report).toContain('"invoked":false');
+      expect(report).not.toMatch(/fixture-only|API_KEY|auth\.json|diff --git|@@ /);
+    } finally {
+      await controller.close();
+    }
+  },
+  90000,
+);
+
+test.skipIf(!subjects)(
+  "an agent session past its lifetime is expired and removes the sandbox",
+  async () => {
+    const env = agentProject();
+    const before = containers();
+    const policy = scope(env);
+    if (!policy.profile) throw new Error("missing profile");
+    policy.profile.limits.lifetime_seconds = 8;
+    const controller = new Controller(policy);
+    try {
+      const { sessionId } = await session(controller, observe(60000));
+      await until(() => containers().join() === before.join(), 30000);
+      await expect(controller.invoke("qa_call", { sessionId })).rejects.toThrow("expired");
+    } finally {
+      await controller.close();
+    }
+  },
+  90000,
+);

@@ -44,6 +44,17 @@ export interface AgentAdapter {
   skillsMountPath?: string;
   /** In-container path where `plugins` are mounted, if the agent supports them. */
   pluginsMountPath?: string;
+  /**
+   * How agent-mode QA can drive this CLI with an offline scripted model. Adapters without
+   * it cannot be selected as a sandbox agent.
+   */
+  qa?: {
+    /** Model API the scripted endpoint must speak. */
+    api: "anthropic" | "responses";
+    /** Whether plugin artifacts and workspace fixtures can be exercised. */
+    plugins?: boolean;
+    fixtures?: boolean;
+  };
   /** Command that runs the agent non-interactively with the given prompt. */
   runCommand(prompt: string, ctx: AdapterContext): string[];
   /** Command that performs the agent's interactive auth flow. */

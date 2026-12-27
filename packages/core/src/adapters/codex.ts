@@ -38,6 +38,7 @@ export const codexAdapter: AgentAdapter = {
   pluginsMountPath: PLUGINS,
   // Installed plugins are cached in the auth volume.
   cleanPaths: [`${CODEX_HOME}/plugins`],
+  qa: { api: "responses" },
   // config.toml is rewritten on every run; auth.json next to it is left alone.
   configFiles: ({ config, gatewayEndpoints }) => [
     {
