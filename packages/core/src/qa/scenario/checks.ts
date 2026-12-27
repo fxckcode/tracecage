@@ -19,6 +19,19 @@ export interface Judgement {
 }
 
 const MAX_OUTPUT_CHARS = 256 * 1024;
+const MAX_DEPTH = 64;
+
+/** Iterative, so that hostile nesting cannot overflow the stack here or after this check. */
+export function tooDeep(value: unknown): boolean {
+  const pending: [unknown, number][] = [[value, 0]];
+  for (let next = pending.pop(); next; next = pending.pop()) {
+    const [node, depth] = next;
+    if (node === null || typeof node !== "object") continue;
+    if (depth >= MAX_DEPTH) return true;
+    for (const child of Object.values(node)) pending.push([child, depth + 1]);
+  }
+  return false;
+}
 
 const judged = (ok: boolean, expected: unknown, actual: unknown): Judgement => ({
   verdict: ok ? "pass" : "fail",
@@ -101,21 +114,26 @@ export function judgeResponse(
   }
   if (tooLarge(result)) return missing(expected, "output exceeds the size limit");
 
+  // A check on the raw text never walks the parsed output.
+  const walksValue = check.type === "equals" || (check.type === "contains" && check.path);
+  const value = walksValue ? outputValue(result) : undefined;
+  if (tooDeep(value)) return missing(expected, "output is nested too deeply");
+
   if (check.type === "equals") {
-    const value = outputValue(result);
     const actual = check.path === undefined ? value : select(value, check.path);
     if (actual === undefined) return missing(expected, "the response has no such output");
     return judged(isDeepStrictEqual(actual, check.value), expected, actual);
   }
 
   const needle = check.type === "error" ? (check.contains as string) : check.value;
-  let actual = textOf(result);
-  if (check.type === "contains" && check.path !== undefined) {
-    const selected = select(outputValue(result), check.path);
-    actual = typeof selected === "string" ? selected : JSON.stringify(selected);
-  }
+  // `actual` stays structured so that redaction can still see its keys.
+  const actual =
+    check.type === "contains" && check.path !== undefined
+      ? select(value, check.path)
+      : textOf(result);
   if (actual === undefined) return missing(expected, "the response has no such output");
-  return judged(actual.includes(needle), expected, actual);
+  const text = typeof actual === "string" ? actual : JSON.stringify(actual);
+  return judged(text.includes(needle), expected, actual);
 }
 
 /**

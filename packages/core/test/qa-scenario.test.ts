@@ -327,3 +327,69 @@ describe("workspace and tool call checks", () => {
     expect(second.traceId).not.toBe(first.traceId);
   });
 });
+
+describe("hostile nesting", () => {
+  const nest = "[".repeat(100_000) + "]".repeat(100_000);
+  const deep = () => {
+    let node: unknown = [];
+    for (let i = 0; i < 100_000; i++) node = [node];
+    return node;
+  };
+
+  test.each([
+    ["equals on deep text", { type: "equals", value: [] }, { content: text(nest) }],
+    [
+      "contains at a path to a deep value",
+      { type: "contains", path: "a", value: "[" },
+      { content: text(`{"a":${nest}}`) },
+    ],
+    ["deep structured content", { type: "equals", value: [] }, { structuredContent: deep() }],
+  ])("is inconclusive: %s", async (_name, check, response) => {
+    const result = await run(oneStep([check]), () => response);
+    expect(result.verdict).toBe("inconclusive");
+    expect(JSON.stringify(result).length).toBeLessThan(10_000);
+  });
+
+  test.each([
+    ["value", oneStep([{ type: "equals", value: deep() }])],
+    ["args", { ...oneStep([]), steps: [{ id: "s", tool: "t", args: { a: deep() } }] }],
+  ])("rejects a deeply nested scenario %s", async (_name, scenario) => {
+    const result = await run(scenario, () => ({}));
+    expect(result.verdict).toBe("execution_error");
+    expect(result.error).toContain("nested too deeply");
+  });
+});
+
+describe("redaction survives path extraction", () => {
+  const secret = "hunter2hunter2";
+  const data = { data: { user: "u", password: secret } };
+  const credentials = { credentials: { user: secret } };
+
+  test.each([
+    ["contains at a parent path", { type: "contains", path: "data", value: "u" }, data],
+    [
+      "equals below a sensitive key",
+      { type: "equals", path: "credentials.user", value: "x" },
+      credentials,
+    ],
+    [
+      "contains below a sensitive key",
+      { type: "contains", path: "credentials.user", value: "h" },
+      credentials,
+    ],
+    ["contains without a path", { type: "contains", value: "user" }, data],
+    ["a failed error check", { type: "error" }, data],
+    ["an error message", { type: "error", contains: "nope" }, data],
+    [
+      "a JSON string at a path",
+      { type: "equals", path: "body", value: "x" },
+      { body: JSON.stringify(data) },
+    ],
+  ])("%s", async (_name, check, output) => {
+    const result = await run(oneStep([check]), () => ({
+      isError: "contains" in check && check.type === "error",
+      content: text(JSON.stringify(output)),
+    }));
+    expect(JSON.stringify(result)).not.toContain(secret);
+  });
+});

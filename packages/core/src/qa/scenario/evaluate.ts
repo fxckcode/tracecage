@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { type RedactionOptions, redact } from "../../redact.js";
+import { REDACTED, type RedactionOptions, redact } from "../../redact.js";
 import type { QaCallResult, QaDriver } from "../types.js";
 import { type QaMetrics, runBenchmark, skippedBenchmark } from "./benchmark.js";
 import {
@@ -9,6 +9,7 @@ import {
   type QaVerdict,
   judgeEvidence,
   judgeResponse,
+  tooDeep,
 } from "./checks.js";
 import { type QaScenario, type QaStep, qaScenarioSchema } from "./schema.js";
 
@@ -67,11 +68,31 @@ async function abortable<T>(promise: Promise<T>, signal?: AbortSignal): Promise<
   }
 }
 
-/** Redact and bound one evidence value, honoring key names such as `password`. */
-function scrub(value: unknown, key: string, options: EvaluateQaOptions): unknown {
+/** JSON text is redacted by key too, so parse it back into an object. */
+function parsedJson(value: unknown): unknown {
+  if (typeof value !== "string") return value;
+  try {
+    const parsed = JSON.parse(value);
+    if (parsed === null || typeof parsed !== "object") return value;
+    return tooDeep(parsed) ? REDACTED : parsed;
+  } catch {
+    return value;
+  }
+}
+
+/**
+ * Redact and bound one evidence value. `path` is where it was found: it is rebuilt around
+ * the value so that a sensitive key anywhere along it, such as `credentials`, still masks it.
+ */
+function scrub(value: unknown, path: string[], options: EvaluateQaOptions): unknown {
   if (value === undefined || value === null) return null;
-  const wrapped = redact({ [key]: value }, { ...options.redaction, maxBytes: MAX_EVIDENCE_CHARS });
-  return (wrapped as Record<string, unknown>)[key] ?? wrapped;
+  const wrapped = path.reduceRight((child, key) => ({ [key]: child }), parsedJson(value));
+  let node = redact(wrapped, { ...options.redaction, maxBytes: MAX_EVIDENCE_CHARS });
+  for (const key of path) {
+    if (node === null || typeof node !== "object" || !Object.hasOwn(node, key)) break;
+    node = (node as Record<string, unknown>)[key];
+  }
+  return node;
 }
 
 async function unsupportedTools(scenario: QaScenario, options: EvaluateQaOptions) {
@@ -102,9 +123,10 @@ export async function evaluateQaScenario(
   };
   const rejected = (error: string): QaResult => ({
     ...result,
-    error: scrub(error, "error", options) as string,
+    error: scrub(error, ["error"], options) as string,
   });
 
+  if (tooDeep(input)) return rejected("invalid scenario: nested too deeply");
   const parsed = qaScenarioSchema.safeParse(input);
   if (!parsed.success) return rejected(`invalid scenario: ${z.prettifyError(parsed.error)}`);
   const scenario = parsed.data;
@@ -116,15 +138,15 @@ export async function evaluateQaScenario(
     return rejected(`tool discovery failed: ${message(error)}`);
   }
 
-  const add = (step: string | null, type: string, judgement: Judgement, key: string = type) => {
+  const add = (step: string | null, type: string, judgement: Judgement, path = [type]) => {
     const reason = judgement.reason;
     checks.push({
       step,
       type,
       verdict: judgement.verdict,
-      expected: scrub(judgement.expected, key, options),
-      actual: scrub(judgement.actual, key, options),
-      ...(reason === undefined ? {} : { reason: scrub(reason, "reason", options) as string }),
+      expected: scrub(judgement.expected, path, options),
+      actual: scrub(judgement.actual, path, options),
+      ...(reason === undefined ? {} : { reason: scrub(reason, ["reason"], options) as string }),
     });
   };
   const unjudged = (verdict: QaVerdict, reason: string): Judgement => ({
@@ -156,14 +178,14 @@ export async function evaluateQaScenario(
     const response = broken ? undefined : await call(step);
     const expectsError = step.expect.some((check) => check.type === "error");
     for (const check of step.expect) {
-      const key = ("path" in check && check.path?.split(".").at(-1)) || check.type;
+      const path = "path" in check ? check.path?.split(".") : undefined;
       const judgement =
         response === undefined
           ? unjudged("inconclusive", "not run after an execution error")
           : typeof response === "string"
             ? unjudged("execution_error", response)
             : judgeResponse(check, response, expectsError);
-      add(step.id, check.type, judgement, key);
+      add(step.id, check.type, judgement, path);
     }
     if (typeof response === "string") broken = true;
   }

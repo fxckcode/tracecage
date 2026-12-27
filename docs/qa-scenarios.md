@@ -93,7 +93,9 @@ The report takes the first verdict that applies, in the order of that table. Aft
 error, the remaining steps do not run.
 
 `expected` and `actual` are redacted and truncated. Pass `redaction` to add keys, patterns or
-literal secrets. Target output over 256 KiB is not judged by value.
+literal secrets. Key-based redaction applies to the whole value path and to text that is JSON.
+Target output over 256 KiB or nested deeper than 64 levels is not judged by value, and a scenario
+nested deeper than that is rejected.
 
 A `protocolError` is always an execution error: the driver cannot tell a JSON-RPC rejection from
 a timeout, so an `error` check only matches a tool result with `isError`.
