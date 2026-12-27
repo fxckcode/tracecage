@@ -82,3 +82,4 @@ export {
   opencodeAdapter,
 } from "./adapters/index.js";
 export { exportOtlp, toOtlp } from "./otel.js";
+export * from "./qa/scenario/index.js";

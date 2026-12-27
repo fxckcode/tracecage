@@ -1,0 +1,247 @@
+import { randomUUID } from "node:crypto";
+import { z } from "zod";
+import { REDACTED, type RedactionOptions, redact } from "../../redact.js";
+import type { QaCallResult, QaDriver } from "../types.js";
+import { type QaMetrics, runBenchmark, skippedBenchmark } from "./benchmark.js";
+import {
+  type Judgement,
+  type QaEvidence,
+  type QaVerdict,
+  judgeEvidence,
+  judgeResponse,
+  tooDeep,
+} from "./checks.js";
+import { type QaScenario, type QaStep, qaScenarioSchema } from "./schema.js";
+
+const MAX_EVIDENCE_CHARS = 2048;
+/** Most severe first: an observed failure is never hidden by a later error. */
+const SEVERITY: QaVerdict[] = ["fail", "execution_error", "inconclusive", "pass"];
+
+export interface QaCheckResult extends Judgement {
+  /** `null` for scenario-level checks. */
+  step: string | null;
+  type: string;
+}
+
+/** The same JSON-serializable report for MCP and JSON callers. */
+export interface QaResult {
+  version: 1;
+  scenario: string | null;
+  traceId: string;
+  /** Functional correctness only. */
+  verdict: QaVerdict;
+  /** Why nothing ran. */
+  error?: string;
+  checks: QaCheckResult[];
+  /** Present only when the scenario asks for a benchmark. */
+  metrics?: QaMetrics;
+}
+
+export interface EvaluateQaOptions {
+  driver: QaDriver;
+  traceId?: string;
+  signal?: AbortSignal;
+  /** Policy: when set, steps may only call these tools. */
+  allowedTools?: string[];
+  redaction?: Pick<RedactionOptions, "keys" | "patterns" | "secrets">;
+  /** Called once, after the steps. */
+  collectEvidence?: () => Promise<QaEvidence>;
+  /** Clock in milliseconds, used only for throughput. */
+  now?: () => number;
+}
+
+const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+/** Settle with `promise`, but never outlive the signal even if the driver ignores it. */
+async function abortable<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  let stop = () => {};
+  const aborted = new Promise<never>((_, reject) => {
+    stop = () => reject(new Error("cancelled"));
+    signal.addEventListener("abort", stop, { once: true });
+    if (signal.aborted) stop();
+  });
+  try {
+    return await Promise.race([promise, aborted]);
+  } finally {
+    signal.removeEventListener("abort", stop);
+  }
+}
+
+/** JSON text is redacted by key too, so parse it back into an object. */
+function parsedJson(value: unknown): unknown {
+  if (typeof value !== "string") return value;
+  try {
+    const parsed = JSON.parse(value);
+    if (parsed === null || typeof parsed !== "object") return value;
+    return tooDeep(parsed) ? REDACTED : parsed;
+  } catch {
+    return value;
+  }
+}
+
+/**
+ * Redact and bound one evidence value. `path` is where it was found: it is rebuilt around
+ * the value so that a sensitive key anywhere along it, such as `credentials`, still masks it.
+ */
+function scrub(value: unknown, path: string[], options: EvaluateQaOptions): unknown {
+  if (value === undefined || value === null) return null;
+  const wrapped = path.reduceRight((child, key) => ({ [key]: child }), parsedJson(value));
+  let node = redact(wrapped, { ...options.redaction, maxBytes: MAX_EVIDENCE_CHARS });
+  for (const key of path) {
+    if (node === null || typeof node !== "object" || !Object.hasOwn(node, key)) break;
+    node = (node as Record<string, unknown>)[key];
+  }
+  return node;
+}
+
+async function unsupportedTools(scenario: QaScenario, options: EvaluateQaOptions) {
+  if (scenario.steps.length === 0) return [];
+  const listed = await abortable(options.driver.listTools(), options.signal);
+  const discovered = new Set(listed.map((tool) => tool.name));
+  return scenario.steps
+    .map((s) => s.tool)
+    .filter((tool) => !discovered.has(tool) || options.allowedTools?.includes(tool) === false);
+}
+
+/**
+ * Evaluate a declarative scenario against a target. Never throws for bad input or a broken
+ * target: both are reported in the result.
+ */
+export async function evaluateQaScenario(
+  input: unknown,
+  options: EvaluateQaOptions,
+): Promise<QaResult> {
+  const { driver, signal } = options;
+  const checks: QaCheckResult[] = [];
+  const result: QaResult = {
+    version: 1,
+    scenario: null,
+    traceId: options.traceId ?? randomUUID(),
+    verdict: "execution_error",
+    checks,
+  };
+  const rejected = (error: string): QaResult => ({
+    ...result,
+    error: scrub(error, ["error"], options) as string,
+  });
+
+  if (tooDeep(input)) return rejected("invalid scenario: nested too deeply");
+  const parsed = qaScenarioSchema.safeParse(input);
+  if (!parsed.success) return rejected(`invalid scenario: ${z.prettifyError(parsed.error)}`);
+  const scenario = parsed.data;
+  result.scenario = scenario.name;
+  try {
+    const unsupported = await unsupportedTools(scenario, options);
+    if (unsupported.length > 0) return rejected(`unsupported tools: ${unsupported.join(", ")}`);
+  } catch (error) {
+    return rejected(`tool discovery failed: ${message(error)}`);
+  }
+
+  const add = (step: string | null, type: string, judgement: Judgement, path = [type]) => {
+    const reason = judgement.reason;
+    checks.push({
+      step,
+      type,
+      verdict: judgement.verdict,
+      expected: scrub(judgement.expected, path, options),
+      actual: scrub(judgement.actual, path, options),
+      ...(reason === undefined ? {} : { reason: scrub(reason, ["reason"], options) as string }),
+    });
+  };
+  const unjudged = (verdict: QaVerdict, reason: string): Judgement => ({
+    verdict,
+    expected: null,
+    actual: null,
+    reason,
+  });
+  /** Set once the run can no longer be trusted; later steps are not executed. */
+  let broken = false;
+  const calls: { name: string }[] = [];
+
+  const call = async (step: QaStep): Promise<QaCallResult | string> => {
+    if (signal?.aborted) return "cancelled";
+    calls.push({ name: step.tool });
+    try {
+      const response = await abortable(
+        driver.callTool(step.tool, step.args, { signal, timeoutMs: step.timeoutMs }),
+        signal,
+      );
+      if (signal?.aborted) return "cancelled";
+      return response.protocolError ?? response;
+    } catch (error) {
+      return signal?.aborted ? "cancelled" : message(error);
+    }
+  };
+
+  for (const step of scenario.steps) {
+    const response = broken ? undefined : await call(step);
+    const expectsError = step.expect.some((check) => check.type === "error");
+    for (const check of step.expect) {
+      const path = "path" in check ? check.path?.split(".") : undefined;
+      const judgement =
+        response === undefined
+          ? unjudged("inconclusive", "not run after an execution error")
+          : typeof response === "string"
+            ? unjudged("execution_error", response)
+            : judgeResponse(check, response, expectsError);
+      add(step.id, check.type, judgement, path);
+    }
+    if (typeof response === "string") broken = true;
+  }
+
+  if (scenario.checks.length > 0) {
+    let evidence: QaEvidence = {};
+    let failure: string | undefined;
+    try {
+      if (signal?.aborted) throw new Error("cancelled");
+      if (options.collectEvidence) {
+        evidence = await abortable(options.collectEvidence(), signal);
+      }
+    } catch (error) {
+      failure = `evidence collection failed: ${message(error)}`;
+    }
+    if (!evidence.toolCalls && calls.length > 0) evidence = { ...evidence, toolCalls: calls };
+    for (const check of scenario.checks) {
+      const judgement = failure
+        ? unjudged("execution_error", failure)
+        : broken
+          ? unjudged("inconclusive", "the steps did not complete")
+          : judgeEvidence(check, evidence);
+      add(null, check.type, judgement);
+    }
+  }
+
+  const { benchmark } = scenario;
+  if (benchmark) {
+    const step = scenario.steps.find((s) => s.id === benchmark.step) as QaStep;
+    const expectsError = step.expect.some((check) => check.type === "error");
+    const correct =
+      !broken &&
+      checks.every((c) => c.step !== step.id || c.verdict === "pass") &&
+      !signal?.aborted;
+    // Sampled last, so it cannot alter the evidence of the checks above.
+    result.metrics = correct
+      ? await runBenchmark(benchmark, {
+          signal,
+          now: options.now ?? (() => performance.now()),
+          invoke: () =>
+            abortable(
+              driver.callTool(step.tool, step.args, { signal, timeoutMs: step.timeoutMs }),
+              signal,
+            ),
+          accept: (response) =>
+            step.expect.every(
+              (check) => judgeResponse(check, response, expectsError).verdict === "pass",
+            ),
+        })
+      : skippedBenchmark(benchmark, "inconclusive", "the step did not pass, so it was not timed");
+  }
+
+  const cancelled = result.metrics?.verdict === "execution_error";
+  result.verdict =
+    SEVERITY.find(
+      (v) => (cancelled && v === "execution_error") || checks.some((c) => c.verdict === v),
+    ) ?? "inconclusive";
+  return result;
+}
