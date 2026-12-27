@@ -75,3 +75,5 @@ export {
   opencodeAdapter,
 } from "./adapters/index.js";
 export { exportOtlp, toOtlp } from "./otel.js";
+export type { QaCallOptions, QaCallResult, QaDriver, QaToolInfo } from "./qa/types.js";
+export * from "./qa/scenario/index.js";
