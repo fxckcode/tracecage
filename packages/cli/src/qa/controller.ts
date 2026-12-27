@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { realpathSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import {
   type QaResult,
   type QaScenario,
@@ -65,7 +66,6 @@ export function scope(env: NodeJS.ProcessEnv) {
 
 type Scope = ReturnType<typeof scope>;
 interface Plan {
-  profile: Scope["profile"];
   id: string;
   snapshot: string;
   scenario?: QaScenario;
@@ -103,9 +103,23 @@ export class Controller {
   private run?: Run;
   constructor(private readonly policy: Scope) {}
 
+  /** The profile approved when the server started; an edit needs a restart to take effect. */
+  private approvedProfile() {
+    const { root, name, profile, subject } = this.policy;
+    if (subject) return profile;
+    let current: unknown;
+    try {
+      current = loadQaProfile(root, name);
+    } catch {
+      throw new QaError("restart_required");
+    }
+    if (!isDeepStrictEqual(current, profile)) throw new QaError("restart_required");
+    return profile;
+  }
+
   private preview(scenario?: QaScenario, control = false) {
     const { root, name, tools } = this.policy;
-    const profile = this.policy.subject ? this.policy.profile : directProfile(root, name);
+    const profile = this.approvedProfile();
     const benchmark = scenario?.benchmark;
     if ([scenario?.target, scenario?.fixture].some((v) => v?.includes("://")))
       throw new QaError("external_target");
@@ -123,7 +137,7 @@ export class Controller {
         throw new QaError("invalid_subject_scenario");
     }
     const snapshot = selection.id;
-    this.plan = { id: randomUUID(), profile, snapshot, scenario, control };
+    this.plan = { id: randomUUID(), snapshot, scenario, control };
     return {
       planId: this.plan.id,
       profile: name,
@@ -147,14 +161,9 @@ export class Controller {
     if (this.run && !["stopped", "expired"].includes(this.run.state)) throw new QaError("busy");
     this.plan = undefined;
     const { root, name, home } = this.policy;
-    const { profile } = plan;
+    const profile = this.approvedProfile();
     const snapshot = takeSnapshot(root, profile.include);
-    if (
-      snapshot.id !== plan.snapshot ||
-      (!this.policy.subject &&
-        JSON.stringify(loadQaProfile(root, name)) !== JSON.stringify(profile))
-    )
-      throw new QaError("plan_changed");
+    if (snapshot.id !== plan.snapshot) throw new QaError("plan_changed");
     const subject = this.policy.subject
       ? stageSubject(this.policy.subject, snapshot, plan.control)
       : undefined;

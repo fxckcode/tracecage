@@ -57,15 +57,27 @@ test("closed scope, single-use plan, independent connections and bounded request
   await expect(a.invoke("qa_start", { planId })).rejects.toThrow("plan_changed");
   await expect(a.invoke("qa_start", { planId })).rejects.toThrow("invalid_plan");
 });
-test("replanning refreshes the named profile after a budget edit", async () => {
-  const env = project();
-  const controller = new Controller(scope(env));
-  const { planId } = await controller.invoke("qa_plan", { scenario });
-  const file = join(env.TRACECAGE_QA_ROOT, "tracecage.qa.yaml");
-  writeFileSync(file, readFileSync(file, "utf8").replace("max_calls: 50", "max_calls: 2"));
-  await expect(controller.invoke("qa_start", { planId })).rejects.toThrow("plan_changed");
-  await expect(controller.invoke("qa_plan", { scenario })).rejects.toThrow("budget_exceeded");
-});
+for (const [change, from, to] of [
+  ["more included files", "version.txt]", "version.txt, extra.txt]"],
+  ["another command", "command: node", "command: sh"],
+  ["a larger budget", "max_calls: 50", "max_calls: 1000"],
+] as const) {
+  test(`a profile edited after server start is rejected: ${change}`, async () => {
+    const env = project();
+    writeFileSync(join(env.TRACECAGE_QA_ROOT, "extra.txt"), "private");
+    const controller = new Controller(scope(env));
+    const { planId } = await controller.invoke("qa_plan", { scenario });
+    const file = join(env.TRACECAGE_QA_ROOT, "tracecage.qa.yaml");
+    const original = readFileSync(file, "utf8");
+    expect(original).toContain(from);
+    writeFileSync(file, original.replace(from, to));
+    await expect(controller.invoke("qa_start", { planId })).rejects.toThrow("restart_required");
+    await expect(controller.invoke("qa_plan", { scenario })).rejects.toThrow("restart_required");
+    // Restoring the approved profile needs no restart; a new server approves the new one.
+    writeFileSync(file, original);
+    expect(await controller.invoke("qa_plan", { scenario })).toMatchObject({ calls: 3 });
+  });
+}
 async function connect(env: ReturnType<typeof project>) {
   const client = new Client({ name: "controller", version: "1" });
   await client.connect(
