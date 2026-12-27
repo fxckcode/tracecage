@@ -87,7 +87,8 @@ export function stageSubject(target: Subject, snapshot: Snapshot, control: boole
     if (!/(^|\/)SKILL\.md$|^(commands|agents)\/.*\.md$/.test(file.path)) continue;
     const text = read(file.path);
     const meta = readFrontmatter(text);
-    if (!meta && text.startsWith("---")) throw new QaError("invalid_skill_or_marker");
+    if (!meta && text.replace(/^\uFEFF/, "").startsWith("---"))
+      throw new QaError("invalid_skill_or_marker");
     if (meta && Object.hasOwn(meta, "hooks")) throw new QaError("unsupported_hooks");
   }
   if (plugin) {

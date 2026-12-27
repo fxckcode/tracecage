@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { cpSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import { openTraceStore } from "@tracecage/core";
 import { anthropicHandler, responsesHandler } from "@tracecage/gateway";
 const repo = resolve(import.meta.dir, "../../../..");
@@ -138,7 +138,13 @@ for (const route of [
           writeFileSync(join(cwd, "selected.txt"), "original");
         }
         const before = readdirSync(cwd);
-        symlinkSync(binary, join(home, "tracecage"));
+        // Windows finds `tracecage` through PATHEXT and reads the profile from USERPROFILE.
+        const windows = process.platform === "win32";
+        if (windows) {
+          writeFileSync(join(home, "tracecage.cmd"), `@"${process.execPath}" "${binary}" %*\r\n`);
+        } else {
+          symlinkSync(binary, join(home, "tracecage"));
+        }
         const policy = {
           TRACECAGE_HOME: join(home, "trace"),
           TRACECAGE_QA_ROOT: cwd,
@@ -164,7 +170,15 @@ for (const route of [
         };
         const env = {
           HOME: home,
-          PATH: `${home}:${process.env.PATH}`,
+          ...(windows
+            ? {
+                USERPROFILE: home,
+                SystemRoot: process.env.SystemRoot,
+                ComSpec: process.env.ComSpec,
+                PATHEXT: process.env.PATHEXT,
+              }
+            : {}),
+          PATH: `${home}${delimiter}${process.env.PATH}`,
           ...policy,
           ANTHROPIC_BASE_URL: model.url,
           ANTHROPIC_API_KEY: "fixture-only",

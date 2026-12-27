@@ -5,7 +5,7 @@ import { parse } from "yaml";
  * frontmatter block, or the block is not a mapping that parses.
  */
 export function readFrontmatter(source: string): Record<string, unknown> | undefined {
-  const block = source.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)?.[1];
+  const block = source.replace(/^\uFEFF/, "").match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)?.[1];
   if (block === undefined) return undefined;
   try {
     const value: unknown = parse(block, { logLevel: "error" });

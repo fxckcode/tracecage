@@ -16,6 +16,7 @@ import {
 } from "@tracecage/core";
 import { buildQaDriverBundle } from "@tracecage/gateway";
 import { z } from "zod";
+import { discountContaminated } from "./verdict.js";
 
 import { QaError } from "./errors.js";
 import { type Subject, stageSubject, subjectScope } from "./subject.js";
@@ -317,6 +318,7 @@ export class Controller {
           actual: data ?? null,
         });
         if (verdict !== "pass" && run.report.verdict === "pass") run.report.verdict = verdict;
+        if (data?.contaminated && !data.error) discountContaminated(run.report);
       }
       run.abort.signal.throwIfAborted();
       run.state = "complete";
