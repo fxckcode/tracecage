@@ -214,3 +214,21 @@ export function loadQaConfig(root: string): z.infer<typeof qaConfigSchema> {
   );
   throw new ConfigError(`Invalid config in ${path}:\n  ${issues.join("\n  ")}`, issues);
 }
+
+/** The bounded step list `tracecage qa --input` accepts. */
+export const qaInputSchema = z
+  .object({
+    steps: z
+      .array(
+        z
+          .object({
+            tool: z.string().min(1),
+            args: z.record(z.string(), z.unknown()).default({}),
+            timeout_ms: z.number().int().positive().optional(),
+          })
+          .strict(),
+      )
+      .max(100),
+  })
+  .strict();
+export type QaInput = z.infer<typeof qaInputSchema>;

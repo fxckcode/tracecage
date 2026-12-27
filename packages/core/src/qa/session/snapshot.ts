@@ -14,9 +14,9 @@ export interface Snapshot {
   files: SnapshotFile[];
 }
 
-const MAX_FILES = 2000;
+const MAX_FILES = 10_000;
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
-const MAX_TOTAL_BYTES = 20 * 1024 * 1024;
+const MAX_TOTAL_BYTES = 50 * 1024 * 1024;
 
 /** Names that never enter a snapshot: VCS metadata, credentials and agent logins. */
 const EXCLUDED = [
@@ -67,7 +67,11 @@ export function takeSnapshot(root: string, include: string[]): Snapshot {
     const full = join(base, path);
     const stat = inspect(full, path);
     if (stat.isDirectory()) {
-      for (const name of readdirSync(full)) if (!excluded(name)) add(`${path}/${name}`);
+      for (const name of readdirSync(full)) {
+        // npm fills `.bin` with links; a server is started by its file path instead.
+        const links = name === ".bin" && /(^|\/)node_modules$/.test(path);
+        if (!links && !excluded(name)) add(`${path}/${name}`);
+      }
       return;
     }
     if (files.has(path)) return;
@@ -75,7 +79,7 @@ export function takeSnapshot(root: string, include: string[]): Snapshot {
     const content = readFileSync(full);
     total += content.length;
     if (files.size >= MAX_FILES || total > MAX_TOTAL_BYTES) {
-      throw new Error(`the snapshot is too large (limit ${MAX_FILES} files, 20 MiB)`);
+      throw new Error(`the snapshot is too large (limit ${MAX_FILES} files, 50 MiB)`);
     }
     files.set(path, content);
   };

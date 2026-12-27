@@ -45,16 +45,21 @@ const withoutShebang = rawCli.replace(/^#!.*\r?\n/, "");
 writeFileSync(cliOut, `#!/usr/bin/env bun\n${withoutShebang}`);
 chmodSync(cliOut, 0o755);
 
-const gatewayResult = await Bun.build({
-  entrypoints: [gatewayEntry],
-  outdir: distDir,
-  naming: "gateway.mjs",
-  target: "node",
-  format: "esm",
-});
-if (!gatewayResult.success) {
-  for (const log of gatewayResult.logs) console.error(log);
-  throw new Error("Gateway build failed");
+for (const [entrypoint, naming] of [
+  [gatewayEntry, "gateway.mjs"],
+  [join(repoRoot, "packages/gateway/src/qa-driver.ts"), "qa-driver.mjs"],
+] as const) {
+  const result = await Bun.build({
+    entrypoints: [entrypoint],
+    outdir: distDir,
+    naming,
+    target: "node",
+    format: "esm",
+  });
+  if (!result.success) {
+    for (const log of result.logs) console.error(log);
+    throw new Error(`${naming} build failed`);
+  }
 }
 
 copyFileSync(egressProxy, join(distDir, "egress-proxy.mjs"));

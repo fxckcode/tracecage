@@ -11,6 +11,8 @@ export {
   traceCageConfigSchema,
   QA_CONFIG_FILE,
   type QaProfile,
+  type QaInput,
+  qaInputSchema,
   loadQaConfig,
 } from "./config.js";
 export * from "./qa/session/index.js";

@@ -72,6 +72,13 @@ describe("takeSnapshot", () => {
     expect(paths(root)).toEqual(["server.mjs", "src/a.txt"]);
   });
 
+  test("skips the link-only node_modules/.bin directory", () => {
+    const root = project({ "node_modules/dep/index.js": "x", "node_modules/.bin/dep": "x" });
+    expect(takeSnapshot(root, ["node_modules"]).files.map((f) => f.path)).toEqual([
+      "node_modules/dep/index.js",
+    ]);
+  });
+
   test("identifies the snapshot by content", () => {
     const root = project();
     const include = ["server.mjs", "src"];

@@ -24,3 +24,4 @@ export {
   runSandbox,
 } from "./sandbox.js";
 export { PROXY_ENV } from "./egress.js";
+export { type Attach, type Attached, dockerAttach } from "./attach.js";

@@ -70,7 +70,7 @@ function mount(volume: string, path: string, readOnly = false): string[] {
   return ["-v", `${volume}:${path}${readOnly ? ":ro" : ""}`];
 }
 
-const HARDENING = ["--cap-drop", "ALL", "--security-opt", "no-new-privileges"];
+export const HARDENING = ["--cap-drop", "ALL", "--security-opt", "no-new-privileges"];
 
 /** Arguments for the agent container. Exported so the isolation guarantees are testable. */
 export function createArgs(spec: SandboxSpec, name: string, workVolume: string): string[] {
