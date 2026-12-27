@@ -39,6 +39,7 @@ A read-only validator that must accept a string and reject anything else:
 | `target`, `fixture` | Optional labels for the runtime; the evaluator does not read them |
 | `steps` | Up to 50 calls: `id`, `tool`, `args`, `timeoutMs` (default 30000), `expect` |
 | `checks` | Checks on what happened as a whole |
+| `benchmark` | Optional timing of one step |
 
 A scenario needs at least one step or check. Unknown fields and check types are rejected.
 Before any call, every step tool must be listed by the target and, when the caller passes
@@ -96,3 +97,36 @@ literal secrets. Target output over 256 KiB is not judged by value.
 
 A `protocolError` is always an execution error: the driver cannot tell a JSON-RPC rejection from
 a timeout, so an `error` check only matches a tool result with `isError`.
+
+## Benchmarks
+
+Metrics are collected only when the scenario asks for them:
+
+```json
+{
+  "benchmark": {
+    "step": "valid",
+    "samples": 100,
+    "warmup": 5,
+    "concurrency": 4,
+    "budgets": { "p95Ms": 50, "errorRate": 0 }
+  }
+}
+```
+
+`samples` is 1 to 1000, `warmup` 0 to 100 and `concurrency` 1 to 16. The step is sampled after
+all checks, and only if it passed them. Sampling repeats the call, so do not benchmark a step
+whose repetition is unsafe. A sample is an error when the call fails or the response does not
+meet the step's checks.
+
+The report gets a `metrics` object with `samples`, `warmup`, `concurrency`, `errors`,
+`errorRate`, `p50Ms`, `p95Ms`, `p99Ms`, `throughputPerSecond` and `budgets`:
+
+- Latency is the driver's per-call time, so it leaves out container startup and model reasoning.
+- Percentiles use the nearest rank over successful samples. A percentile is `null` with too few
+  of them: 2 for p50, 20 for p95, 100 for p99.
+- Budgets are `p50Ms`, `p95Ms`, `p99Ms`, `errorRate` (maximums) and `minThroughputPerSecond`.
+  A budget on a `null` value is `inconclusive`.
+
+`metrics.verdict` covers the budgets only and is `null` without them. A missed budget does not
+change the functional `verdict`; read both.

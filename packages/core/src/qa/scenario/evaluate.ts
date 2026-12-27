@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { type RedactionOptions, redact } from "../../redact.js";
 import type { QaCallResult, QaDriver } from "../types.js";
+import { type QaMetrics, runBenchmark, skippedBenchmark } from "./benchmark.js";
 import {
   type Judgement,
   type QaEvidence,
@@ -31,6 +32,8 @@ export interface QaResult {
   /** Why nothing ran. */
   error?: string;
   checks: QaCheckResult[];
+  /** Present only when the scenario asks for a benchmark. */
+  metrics?: QaMetrics;
 }
 
 export interface EvaluateQaOptions {
@@ -42,6 +45,8 @@ export interface EvaluateQaOptions {
   redaction?: Pick<RedactionOptions, "keys" | "patterns" | "secrets">;
   /** Called once, after the steps. */
   collectEvidence?: () => Promise<QaEvidence>;
+  /** Clock in milliseconds, used only for throughput. */
+  now?: () => number;
 }
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -185,6 +190,36 @@ export async function evaluateQaScenario(
     }
   }
 
-  result.verdict = SEVERITY.find((v) => checks.some((c) => c.verdict === v)) ?? "inconclusive";
+  const { benchmark } = scenario;
+  if (benchmark) {
+    const step = scenario.steps.find((s) => s.id === benchmark.step) as QaStep;
+    const expectsError = step.expect.some((check) => check.type === "error");
+    const correct =
+      !broken &&
+      checks.every((c) => c.step !== step.id || c.verdict === "pass") &&
+      !signal?.aborted;
+    // Sampled last, so it cannot alter the evidence of the checks above.
+    result.metrics = correct
+      ? await runBenchmark(benchmark, {
+          signal,
+          now: options.now ?? (() => performance.now()),
+          invoke: () =>
+            abortable(
+              driver.callTool(step.tool, step.args, { signal, timeoutMs: step.timeoutMs }),
+              signal,
+            ),
+          accept: (response) =>
+            step.expect.every(
+              (check) => judgeResponse(check, response, expectsError).verdict === "pass",
+            ),
+        })
+      : skippedBenchmark(benchmark, "inconclusive", "the step did not pass, so it was not timed");
+  }
+
+  const cancelled = result.metrics?.verdict === "execution_error";
+  result.verdict =
+    SEVERITY.find(
+      (v) => (cancelled && v === "execution_error") || checks.some((c) => c.verdict === v),
+    ) ?? "inconclusive";
   return result;
 }

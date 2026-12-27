@@ -39,6 +39,24 @@ const step = z.strictObject({
   expect: z.array(stepCheck).min(1).max(20),
 });
 
+const limitMs = z.number().positive().optional();
+
+const benchmark = z.strictObject({
+  step: id,
+  samples: z.number().int().min(1).max(1000),
+  warmup: z.number().int().min(0).max(100).default(0),
+  concurrency: z.number().int().min(1).max(16).default(1),
+  budgets: z
+    .strictObject({
+      p50Ms: limitMs,
+      p95Ms: limitMs,
+      p99Ms: limitMs,
+      errorRate: z.number().min(0).max(1).optional(),
+      minThroughputPerSecond: z.number().positive().optional(),
+    })
+    .optional(),
+});
+
 export const qaScenarioSchema = z
   .strictObject({
     version: z.literal(1),
@@ -48,6 +66,7 @@ export const qaScenarioSchema = z
     fixture: z.string().max(500).optional(),
     steps: z.array(step).max(50).default([]),
     checks: z.array(scenarioCheck).max(50).default([]),
+    benchmark: benchmark.optional(),
   })
   .superRefine((scenario, ctx) => {
     const issue = (message: string) => ctx.addIssue({ code: "custom", message });
@@ -55,9 +74,14 @@ export const qaScenarioSchema = z
     if (new Set(scenario.steps.map((s) => s.id)).size !== scenario.steps.length) {
       issue("step ids must be unique");
     }
+    const timed = scenario.benchmark?.step;
+    if (timed !== undefined && !scenario.steps.some((s) => s.id === timed)) {
+      issue(`benchmark step "${timed}" is not a step`);
+    }
   });
 
 export type QaScenario = z.infer<typeof qaScenarioSchema>;
+export type QaBenchmark = NonNullable<QaScenario["benchmark"]>;
 export type QaStep = QaScenario["steps"][number];
 export type QaStepCheck = QaStep["expect"][number];
 export type QaScenarioCheck = QaScenario["checks"][number];
