@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "tracecage": {
+      "type": "stdio",
+      "command": "tracecage",
+      "args": ["mcp"]
+    }
+  }
+}

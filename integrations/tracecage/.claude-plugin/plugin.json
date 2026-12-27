@@ -1,0 +1,6 @@
+{
+  "name": "tracecage",
+  "version": "1.0.0",
+  "author": { "name": "TraceCage contributors" },
+  "description": "Verify local MCPs, skills and plugins in disposable offline TraceCage sandboxes."
+}
