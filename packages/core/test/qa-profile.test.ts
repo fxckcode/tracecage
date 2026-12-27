@@ -1,0 +1,114 @@
+import { describe, expect, test } from "bun:test";
+import { linkSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { loadQaProfile, takeSnapshot } from "../src/index.js";
+
+function project(files: Record<string, string> = {}, include = "[server.mjs, src]") {
+  const root = mkdtempSync(join(tmpdir(), "tracecage-qa-"));
+  const all = {
+    "tracecage.qa.yaml": `version: 1
+profiles:
+  default:
+    target: { command: node, args: [server.mjs] }
+    include: ${include}
+`,
+    "server.mjs": "// server\n",
+    "src/a.txt": "a\n",
+    ...files,
+  };
+  for (const [path, content] of Object.entries(all)) {
+    mkdirSync(join(root, path, ".."), { recursive: true });
+    writeFileSync(join(root, path), content);
+  }
+  return root;
+}
+
+const paths = (root: string) =>
+  takeSnapshot(root, loadQaProfile(root, "default").include).files.map((f) => f.path);
+
+describe("loadQaProfile", () => {
+  test("applies bounded defaults", () => {
+    const profile = loadQaProfile(project(), "default");
+    expect(profile.image).toBe("tracecage/base");
+    expect(profile.limits).toEqual({
+      lifetime_seconds: 300,
+      call_timeout_seconds: 30,
+      max_calls: 100,
+    });
+  });
+
+  test("names the available profiles when one is unknown", () => {
+    expect(() => loadQaProfile(project(), "nope")).toThrow('"nope" (available: default)');
+  });
+
+  test.each(["network: open", "volumes: ['/:/host']", "target: { url: 'http://x' }"])(
+    "rejects unsafe configuration: %s",
+    (line) => {
+      const root = project({
+        "tracecage.qa.yaml": `version: 1
+profiles:
+  default:
+    include: [server.mjs]
+    target: { command: node }
+    ${line}
+`,
+      });
+      expect(() => loadQaProfile(root, "default")).toThrow("tracecage.qa.yaml");
+    },
+  );
+});
+
+describe("takeSnapshot", () => {
+  test("takes approved inputs only and excludes secrets and VCS metadata", () => {
+    const root = project({
+      "src/.env": "TOKEN=x\n",
+      "src/.git/config": "x",
+      "src/id_rsa": "x",
+      "src/deploy.pem": "x",
+      "src/.npmrc": "x",
+      "unrelated.txt": "x",
+    });
+    expect(paths(root)).toEqual(["server.mjs", "src/a.txt"]);
+  });
+
+  test("identifies the snapshot by content", () => {
+    const root = project();
+    const include = ["server.mjs", "src"];
+    const first = takeSnapshot(root, include).id;
+    expect(first).toMatch(/^sha256:[0-9a-f]{64}$/);
+    expect(takeSnapshot(root, include).id).toBe(first);
+    writeFileSync(join(root, "src/a.txt"), "b\n");
+    expect(takeSnapshot(root, include).id).not.toBe(first);
+  });
+
+  test.each(["../outside", "/etc/passwd", "C:/Windows", "src/../../x", "src/.env"])(
+    "rejects %s",
+    (entry) => {
+      expect(() => takeSnapshot(project({ "src/.env": "x" }), [entry])).toThrow(entry);
+    },
+  );
+
+  test("reports a missing input", () => {
+    expect(() => takeSnapshot(project(), ["gone.js"])).toThrow("gone.js");
+  });
+
+  test("rejects a link that escapes the root", () => {
+    const root = project();
+    // A junction needs no privilege on Windows; elsewhere this is a plain symlink.
+    symlinkSync(mkdtempSync(join(tmpdir(), "tracecage-out-")), join(root, "src/out"), "junction");
+    expect(() => takeSnapshot(root, ["src"])).toThrow("link");
+    expect(() => takeSnapshot(root, ["src/out"])).toThrow("link");
+  });
+
+  test("rejects a hard link", () => {
+    const root = project();
+    linkSync(join(root, "server.mjs"), join(root, "src/hard"));
+    expect(() => takeSnapshot(root, ["src"])).toThrow("link");
+  });
+
+  test("rejects oversize inputs", () => {
+    const root = project({ "src/big": "x".repeat(6 * 1024 * 1024) });
+    expect(() => takeSnapshot(root, ["src"])).toThrow("too large");
+  });
+});
