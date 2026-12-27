@@ -15,12 +15,16 @@ async function observe(subject: QaSubject, prompt: string) {
   let requests = 0;
   let discovered = false;
   let invoked = false;
+  let contaminated = false;
+  // Only a prompt that names the skill may bring its body into the very first request.
+  const explicit = [`$${subject.skill}`, `/${subject.skill}`].some((name) => prompt.includes(name));
   const actions: ScriptedTool[] = [{ name: "Skill", input: { skill: subject.skill } }];
   const inspect = (data: unknown) => {
     requests++;
     const body = JSON.stringify(data);
     discovered ||= body.includes(`- ${subject.skill}:`);
-    invoked ||= body.includes(subject.marker);
+    contaminated ||= requests === 1 && !explicit && body.includes(subject.marker);
+    invoked ||= !contaminated && body.includes(subject.marker);
     if (invoked && subject.fixture && actions.length === 1) {
       const file_path = `/workspace/${subject.fixture}`;
       actions.push(
@@ -97,6 +101,7 @@ async function observe(subject: QaSubject, prompt: string) {
   return {
     discovered,
     invoked,
+    contaminated,
     requests,
     agentWallMs: Math.round(performance.now() - start),
     error,

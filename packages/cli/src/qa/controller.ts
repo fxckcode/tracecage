@@ -259,6 +259,7 @@ export class Controller {
           .object({
             discovered: z.boolean(),
             invoked: z.boolean(),
+            contaminated: z.boolean(),
             agentWallMs: z.number(),
             requests: z.number(),
             error: z.string().optional(),
@@ -268,7 +269,7 @@ export class Controller {
         const verdict =
           !data || data.error
             ? "execution_error"
-            : !data.requests
+            : !data.requests || data.contaminated
               ? "inconclusive"
               : run.plan.control
                 ? data.discovered || data.invoked
