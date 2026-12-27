@@ -86,6 +86,14 @@ test.skipIf(!live)(
   "SDK checks the local edit, rejection and workspace against the dashboard trace",
   async () => {
     const env = project();
+    const server = join(env.TRACECAGE_QA_ROOT, "server.mjs");
+    writeFileSync(
+      server,
+      readFileSync(server, "utf8").replace(
+        "inputSchema: { type:",
+        'inputSchema: { $schema: "https://json-schema.org/draft/2020-12/schema", type:',
+      ),
+    );
     const { client, call } = await connect(env);
     try {
       const { planId } = await call("qa_plan", { scenario });

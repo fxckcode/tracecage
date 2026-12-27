@@ -14,6 +14,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpError } from "@modelcontextprotocol/sdk/types.js";
 import type { DriverMessage, DriverRequest, McpServerConfig } from "@tracecage/core";
 import { Ajv } from "ajv";
+import { Ajv2020 } from "ajv/dist/2020.js";
 import { bridge } from "./bridge.js";
 import { type GatewayConfig, recorderFor, upstreamFor } from "./config.js";
 import { subjectTransport } from "./subject.js";
@@ -108,9 +109,15 @@ async function handle(request: DriverRequest): Promise<unknown> {
       if (request.validate) {
         // Compile untrusted schemas only in the isolated process.
         const schema = schemas.get(request.name);
+        const Validator =
+          schema &&
+          "$schema" in schema &&
+          schema.$schema === "https://json-schema.org/draft/2020-12/schema"
+            ? Ajv2020
+            : Ajv;
         if (
           !schema ||
-          !new Ajv({ strict: false, ownProperties: true }).validate(schema, request.args)
+          !new Validator({ strict: false, ownProperties: true }).validate(schema, request.args)
         ) {
           throw Object.assign(new Error("invalid tool arguments"), { kind: "invalid_args" });
         }
