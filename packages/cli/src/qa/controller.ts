@@ -6,6 +6,7 @@ import {
   type QaResult,
   type QaScenario,
   type QaSession,
+  type Snapshot,
   evaluateQaScenario,
   loadQaProfile,
   openQaSession,
@@ -65,6 +66,19 @@ export function scope(env: NodeJS.ProcessEnv) {
 }
 
 type Scope = ReturnType<typeof scope>;
+
+/** Says whether an approved input is absent or is something a snapshot refuses to copy. */
+function approvedSnapshot(root: string, include: string[], fixture?: string): Snapshot {
+  try {
+    return takeSnapshot(root, include);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : "";
+    if (!reason.endsWith(" does not exist")) throw new QaError("unsafe_artifact");
+    throw new QaError(
+      fixture && reason.includes(`"${fixture}"`) ? "missing_fixture" : "missing_artifact",
+    );
+  }
+}
 interface Plan {
   id: string;
   snapshot: string;
@@ -128,8 +142,8 @@ export class Controller {
     const calls =
       (scenario?.steps.length ?? 0) + (benchmark ? benchmark.samples + benchmark.warmup : 0);
     if (calls > profile.limits.max_calls) throw new QaError("budget_exceeded");
-    const selection = takeSnapshot(root, profile.include);
     const subject = this.policy.subject;
+    const selection = approvedSnapshot(root, profile.include, subject?.fixture);
     if (control && !subject) throw new QaError("invalid_request");
     if (subject) {
       stageSubject(subject, selection, control);
@@ -166,7 +180,7 @@ export class Controller {
     this.plan = undefined;
     const { root, name, home } = this.policy;
     const profile = this.approvedProfile();
-    const snapshot = takeSnapshot(root, profile.include);
+    const snapshot = approvedSnapshot(root, profile.include, this.policy.subject?.fixture);
     if (snapshot.id !== plan.snapshot) throw new QaError("plan_changed");
     const subject = this.policy.subject
       ? stageSubject(this.policy.subject, snapshot, plan.control)

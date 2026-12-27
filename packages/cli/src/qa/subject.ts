@@ -4,6 +4,7 @@ import {
   type QaSubject,
   type Snapshot,
   adapterFor,
+  readFrontmatter,
   traceCageConfigSchema,
 } from "@tracecage/core";
 import { z } from "zod";
@@ -65,18 +66,30 @@ export function stageSubject(target: Subject, snapshot: Snapshot, control: boole
     .map((file) => ({ ...file, path: file.path.slice(path.length + 1) }));
   const read = (path: string) =>
     Buffer.from(files.find((f) => f.path === path)?.data ?? "", "base64").toString();
-  const source = read(plugin ? `skills/${target.skill}/SKILL.md` : "SKILL.md");
-  const header = source.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n/);
+  const skillFile = plugin ? `skills/${target.skill}/SKILL.md` : "SKILL.md";
+  if (!files.some((f) => f.path === skillFile)) throw new QaError("missing_artifact");
+  const source = read(skillFile);
+  const header = readFrontmatter(source);
   if (
     !header ||
-    !/^description:\s*\S/m.test(header[1] ?? "") ||
-    header[0].includes(marker) ||
-    !source.includes(marker) ||
-    (!plugin && !header[0].split(/\r?\n/).includes(`name: ${name}`))
+    typeof header.description !== "string" ||
+    !header.description.trim() ||
+    header.name !== (plugin ? target.skill : name) ||
+    JSON.stringify(header).includes(marker) ||
+    !source.includes(marker)
   )
     throw new QaError("invalid_skill_or_marker");
-  if (files.some((f) => !f.path || /(^|\/)(\.?mcp\.json|hooks\.json)$/.test(f.path)))
+  if (files.some((f) => !f.path || /(^|\/)\.?mcp\.json$/.test(f.path)))
     throw new QaError("recursive_target");
+  if (files.some((f) => /(^|\/)hooks\.json$/.test(f.path))) throw new QaError("unsupported_hooks");
+  // Claude reads hooks from the frontmatter of skills, commands and agents alike.
+  for (const file of files) {
+    if (!/(^|\/)SKILL\.md$|^(commands|agents)\/.*\.md$/.test(file.path)) continue;
+    const text = read(file.path);
+    const meta = readFrontmatter(text);
+    if (!meta && text.startsWith("---")) throw new QaError("invalid_skill_or_marker");
+    if (meta && Object.hasOwn(meta, "hooks")) throw new QaError("unsupported_hooks");
+  }
   if (plugin) {
     let manifest: unknown;
     try {
