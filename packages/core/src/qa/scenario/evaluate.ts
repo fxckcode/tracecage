@@ -160,12 +160,18 @@ export async function evaluateQaScenario(
   const calls: { name: string }[] = [];
 
   const invoke = async (step: QaStep): Promise<QaCallResult> => {
+    // A step that expects a rejection has to be able to send what the schema forbids.
+    const expectsError = step.expect.some((check) => check.type === "error");
     const response = await abortable(
-      driver.callTool(step.tool, step.args, { signal, timeoutMs: step.timeoutMs }),
+      driver.callTool(step.tool, step.args, {
+        signal,
+        timeoutMs: step.timeoutMs,
+        ...(expectsError ? { validate: false } : {}),
+      }),
       signal,
     );
     signal?.throwIfAborted();
-    if (response.errorKind === "json_rpc" && step.expect.some((check) => check.type === "error")) {
+    if (response.errorKind === "json_rpc" && expectsError) {
       return {
         ...response,
         protocolError: undefined,

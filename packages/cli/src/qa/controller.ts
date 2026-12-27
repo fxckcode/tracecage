@@ -148,6 +148,10 @@ export class Controller {
       withoutArtifact: control,
       tools,
       calls,
+      // These steps expect an error, so their arguments skip the schema check.
+      unvalidatedSteps: (scenario?.steps ?? [])
+        .filter((step) => step.expect.some((check) => check.type === "error"))
+        .map((step) => step.id),
       limits: profile.limits,
       network: "none",
       writes: "disposable workspace",
@@ -249,7 +253,10 @@ export class Controller {
         driver: {
           listTools: () => target.listTools(),
           async callTool(tool, args, options) {
-            const result = await target.callTool(tool, args, { ...options, validate: true });
+            const result = await target.callTool(tool, args, {
+              ...options,
+              validate: options?.validate !== false,
+            });
             if (subject) evidence = result.structuredContent;
             invalid ||= result.errorKind === "invalid_args";
             return result;

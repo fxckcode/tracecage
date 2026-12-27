@@ -31,7 +31,7 @@ const scenario = {
   objective: "reject invalid input without writing files",
   steps: [
     { id: "current", tool: "version", expect: [{ type: "equals", value: "local edit" }] },
-    { id: "bad", tool: "set", args: { value: 1 }, expect: [{ type: "error", contains: "string" }] },
+    { id: "bad", tool: "set", args: { value: 12 }, expect: [{ type: "error", contains: "string" }] },
     { id: "clean", tool: "get", expect: [{ type: "equals", value: "(unset)" }] },
   ],
   checks: [{ type: "workspace" }],
@@ -78,6 +78,12 @@ for (const [change, from, to] of [
     expect(await controller.invoke("qa_plan", { scenario })).toMatchObject({ calls: 3 });
   });
 }
+test("the preview names the steps that send unvalidated input", async () => {
+  const controller = new Controller(scope(project()));
+  expect(await controller.invoke("qa_plan", { scenario })).toMatchObject({
+    unvalidatedSteps: ["bad"],
+  });
+});
 async function connect(env: ReturnType<typeof project>) {
   const client = new Client({ name: "controller", version: "1" });
   await client.connect(
@@ -255,6 +261,20 @@ test("JSON and SDK enforce the same scope before any launch", async () => {
     await client.close();
   }
 }, 15000);
+test.skipIf(!live)(
+  "a step that expects success keeps validating its arguments",
+  async () => {
+    const env = project();
+    const request = {
+      scenario: {
+        ...scenario,
+        steps: [{ id: "typed", tool: "set", args: { value: 12 }, expect: [{ type: "success" }] }],
+      },
+    };
+    expect(json(env, request)).toEqual({ ok: false, code: "invalid_args" });
+  },
+  60000,
+);
 test.skipIf(!live)(
   "JSON shares writes within a plan, starts fresh and leaves no host state",
   () => {

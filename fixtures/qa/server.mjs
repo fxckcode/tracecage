@@ -5,9 +5,16 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
-const TOOLS = ["set", "get", "version", "probe", "sleep", "crash"].map((name) => ({
+const TOOLS = Object.entries({
+  set: { value: { type: "string" } },
+  get: {},
+  version: {},
+  probe: { port: { type: "number" } },
+  sleep: { ms: { type: "number" } },
+  crash: {},
+}).map(([name, properties]) => ({
   name,
-  inputSchema: { type: "object" },
+  inputSchema: { type: "object", properties, required: Object.keys(properties) },
 }));
 
 const read = (path) => (existsSync(path) ? readFileSync(path, "utf8").trim() : "(unset)");
