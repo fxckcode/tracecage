@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative, sep } from "node:path";
 
 export interface SnapshotFile {
   /** Relative to the project root, with forward slashes. */
@@ -21,7 +21,7 @@ const MAX_TOTAL_BYTES = 50 * 1024 * 1024;
 /** Names that never enter a snapshot: VCS metadata, credentials and agent logins. */
 const EXCLUDED = [
   /^\.(git|hg|svn)$/,
-  /^\.env($|\.)/,
+  /^\.env(rc)?($|\.)/,
   /^\.(ssh|aws|azure|gnupg|docker|kube|claude|codex|gemini|tracecage|credentials)$/,
   /^\.(npmrc|netrc|pypirc|git-credentials)$/,
   /^(secrets|credentials(\.json)?|auth\.json)$/,
@@ -59,13 +59,22 @@ function inspect(full: string, path: string) {
 
 /** Reads the approved inputs under `root` once. Everything is validated before it is used. */
 export function takeSnapshot(root: string, include: string[]): Snapshot {
-  const base = realpathSync(root);
+  // The native call also expands Windows 8.3 aliases, so it is used for both sides.
+  const base = realpathSync.native(root);
   const files = new Map<string, Buffer>();
   let total = 0;
 
-  const add = (path: string) => {
-    const full = join(base, path);
-    const stat = inspect(full, path);
+  const add = (requested: string) => {
+    const full = join(base, requested);
+    const stat = inspect(full, requested);
+    // Exclusions apply to what the name opens: `ENV~1` is `.env`.
+    const real = relative(base, realpathSync.native(full)).split(sep);
+    const path = real.join("/");
+    if (real.includes("..") || real.some(excluded)) {
+      throw new Error(
+        `include "${requested}" names a credential or VCS path, which is never copied`,
+      );
+    }
     if (stat.isDirectory()) {
       for (const name of readdirSync(full)) {
         // npm fills `.bin` with links; a server is started by its file path instead.

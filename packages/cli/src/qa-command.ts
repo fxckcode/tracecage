@@ -64,7 +64,7 @@ export async function runQa(options: QaCommandOptions) {
     // Truncating would break the report; the sandbox output is already bounded.
     const report = redact(
       { runId: session.runId, snapshot: session.snapshotId, tools, results },
-      { maxBytes: Number.POSITIVE_INFINITY },
+      { ...session.redaction, maxBytes: Number.POSITIVE_INFINITY },
     );
     return { report, failed };
   } finally {

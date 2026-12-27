@@ -96,6 +96,22 @@ describe("takeSnapshot", () => {
     },
   );
 
+  // Where 8.3 names are enabled, these open the file or directory under its real name.
+  test.skipIf(process.platform !== "win32").each(["ENV~1", "env~1", "GIT~1/config", "NPMRC~1"])(
+    "rejects the short alias %s of an excluded path",
+    (alias) => {
+      const root = project({ ".env": "x", ".git/config": "x", ".npmrc": "x" });
+      expect(() => takeSnapshot(root, ["server.mjs", alias])).toThrow(alias);
+    },
+  );
+
+  test("excludes direnv files", () => {
+    expect(paths(project({ "src/.envrc": "export TOKEN=x\n" }))).toEqual([
+      "server.mjs",
+      "src/a.txt",
+    ]);
+  });
+
   test("reports a missing input", () => {
     expect(() => takeSnapshot(project(), ["gone.js"])).toThrow("gone.js");
   });

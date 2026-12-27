@@ -42,6 +42,8 @@ export interface OpenQaSessionOptions {
 export interface QaSession extends QaDriver {
   readonly runId: string;
   readonly snapshotId: string;
+  /** What this session masks: the profile's rules and its `target.env` values. */
+  readonly redaction: RedactionOptions;
   /** Stops the target, removes the sandbox and records the final status. Idempotent. */
   close(): Promise<void>;
 }
@@ -163,6 +165,9 @@ export async function openQaSession(options: OpenQaSessionOptions): Promise<QaSe
     secrets: Object.values(profile.target.env),
   };
   const clean = (value: unknown) => redact(value, redaction);
+  // Free text is bounded by the caller and must not be swapped for a truncation marker.
+  const cleanText = (text: string) =>
+    String(redact(text, { ...redaction, maxBytes: Number.POSITIVE_INFINITY }));
 
   const home = options.home ?? traceHome();
   const store = openTraceStore({ home });
@@ -287,7 +292,7 @@ export async function openQaSession(options: OpenQaSessionOptions): Promise<QaSe
       await within(Promise.all([output, errors]));
       channel.kill();
       try {
-        if (stderr) sink.saveEvent?.(runId, { type: "stderr", message: String(clean(stderr)) });
+        if (stderr) sink.saveEvent?.(runId, { type: "stderr", message: cleanText(stderr) });
         run.status = failure ? "error" : "success";
         run.errorMessage = failure;
         run.finishedAt = new Date().toISOString();
@@ -363,9 +368,9 @@ export async function openQaSession(options: OpenQaSessionOptions): Promise<QaSe
     failure ??= String(clean((error as Error).message));
     await close();
     options.signal?.throwIfAborted();
-    const detail = stderr.trim().slice(-2000);
+    const detail = cleanText(stderr).trim().slice(-2000);
     throw new Error(
-      `target failed to start: ${failure}${detail ? `\n${clean(detail)}` : ""}\nThe sandbox has no network: add dependencies to the profile's include, or set its image to one that already has them.`,
+      `target failed to start: ${failure}${detail ? `\n${detail}` : ""}\nThe sandbox has no network: add dependencies to the profile's include, or set its image to one that already has them.`,
     );
   }
 
@@ -382,6 +387,7 @@ export async function openQaSession(options: OpenQaSessionOptions): Promise<QaSe
   return {
     runId,
     snapshotId: snapshot.id,
+    redaction,
     close,
     listTools: () =>
       serialized(async () => {

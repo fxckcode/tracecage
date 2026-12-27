@@ -181,6 +181,60 @@ describe.skipIf(!live)("QA session against Docker", () => {
     120_000,
   );
 
+  test("redacts profile secrets and patterns from the CLI report", async () => {
+    const root = project();
+    writeFileSync(
+      join(root, "tracecage.qa.yaml"),
+      `version: 1
+profiles:
+  default:
+    image: ${image}
+    target:
+      command: node
+      args: [server.mjs]
+      env: { TOKEN: profile-secret-value }
+    include: [server.mjs]
+    redaction:
+      patterns: ["CUSTOM-[0-9]+"]
+`,
+    );
+    writeFileSync(
+      join(root, "server.mjs"),
+      `import { createInterface } from "node:readline";
+const leak = process.env.TOKEN + " CUSTOM-4242";
+const results = {
+  initialize: (p) => ({
+    protocolVersion: p.protocolVersion,
+    serverInfo: { name: "leaky", version: "1" },
+    capabilities: { tools: {} },
+  }),
+  "tools/list": () => ({
+    tools: [{ name: "leak", description: leak, inputSchema: { type: "object" } }],
+  }),
+  "tools/call": () => ({ content: [{ type: "text", text: leak }], structuredContent: { leak } }),
+};
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method, params } = JSON.parse(line);
+  if (id === undefined) return;
+  console.log(JSON.stringify({ jsonrpc: "2.0", id, result: results[method](params) }));
+});
+`,
+    );
+    const child = Bun.spawn(
+      [process.execPath, cli, "qa", "--root", root, "--profile", "default", "--input", "-"],
+      {
+        env: { ...process.env, TRACECAGE_HOME: temp("qa-home") },
+        stdin: new TextEncoder().encode('{"steps":[{"tool":"leak"}]}'),
+        stderr: "inherit",
+      },
+    );
+    const output = await new Response(child.stdout).text();
+    expect(await child.exited).toBe(0);
+    expect(JSON.parse(output).results[0].structuredContent.leak).toContain("[REDACTED]");
+    expect(output).not.toContain("profile-secret-value");
+    expect(output).not.toContain("CUSTOM-4242");
+  }, 120_000);
+
   test("drives the same runtime from the CLI without any agent", async () => {
     const home = temp("qa-home");
     const steps = { steps: [{ tool: "set", args: { value: "cli" } }, { tool: "get" }] };

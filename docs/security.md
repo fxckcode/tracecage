@@ -74,7 +74,8 @@ redaction:
 **Evidence is not proof.** The recorder runs inside the sandbox beside the code under test, as the
 same user. Hostile code can forge or suppress recorded calls and tool results. Treat discovery
 metadata, results and traces as untrusted input. Results returned by the programmatic API are not
-redacted; the CLI report and the trace store are.
+redacted; the CLI report and the trace store are, using the built-in patterns, the profile's
+redaction rules and its `target.env` values of six characters or more.
 
 Out of scope here: remote (HTTP) targets, and skills or plugins that need an agent. Test those with
 `tracecage run`.

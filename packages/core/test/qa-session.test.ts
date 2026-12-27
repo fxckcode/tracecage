@@ -132,6 +132,23 @@ describe("openQaSession", () => {
     expect(JSON.stringify(calls[0]?.args)).not.toContain("sk-abc");
   });
 
+  test("stores long target stderr as redacted text", async () => {
+    const env = workspace();
+    const sandbox = fakeSandbox();
+    const attach: Attach = (container) => ({
+      ...sandbox.attach(container),
+      stderr: (async function* () {
+        yield new TextEncoder().encode(`${"log line\n".repeat(4000)}end-of-log\n`);
+      })(),
+    });
+    const session = await openQaSession({ ...env, profile: "default", ...sandbox, attach });
+    await session.close();
+    const store = openTraceStore({ home: env.home });
+    const event = store.listEvents(session.runId).find((e) => e.type === "stderr");
+    store.close();
+    expect(event?.message).toContain("end-of-log");
+  });
+
   test("refuses calls beyond the profile budget", async () => {
     const env = workspace();
     const session = await openQaSession({ ...env, profile: "default", ...fakeSandbox(echo) });
