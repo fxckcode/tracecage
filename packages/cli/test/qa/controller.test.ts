@@ -31,7 +31,12 @@ const scenario = {
   objective: "reject invalid input without writing files",
   steps: [
     { id: "current", tool: "version", expect: [{ type: "equals", value: "local edit" }] },
-    { id: "bad", tool: "set", args: { value: 12 }, expect: [{ type: "error", contains: "string" }] },
+    {
+      id: "bad",
+      tool: "set",
+      args: { value: 12 },
+      expect: [{ type: "error", contains: "string" }],
+    },
     { id: "clean", tool: "get", expect: [{ type: "equals", value: "(unset)" }] },
   ],
   checks: [{ type: "workspace" }],

@@ -241,12 +241,10 @@ test.skipIf(!subjects)(
     const controller = new Controller(scope(env));
     try {
       const cancelled = await session(controller, observe(60000));
-      const pending = controller
-        .invoke("qa_call", { sessionId: cancelled.sessionId })
-        .then(
-          () => "finished",
-          () => "cancelled",
-        );
+      const pending = controller.invoke("qa_call", { sessionId: cancelled.sessionId }).then(
+        () => "finished",
+        () => "cancelled",
+      );
       // The scripted CLI run is short, so stop as soon as the call is in flight.
       await Bun.sleep(20);
       await controller.invoke("qa_stop", { sessionId: cancelled.sessionId });

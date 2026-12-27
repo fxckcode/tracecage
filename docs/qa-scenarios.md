@@ -43,8 +43,9 @@ A read-only validator that must accept a string and reject anything else:
 
 A scenario needs at least one step or check. Unknown fields and check types are rejected.
 Before any call, every step tool must be listed by the target and, when the caller passes
-`allowedTools`, be in that list. Arguments are not validated against the tool schema, so that
-malformed input can be tested.
+`allowedTools`, be in that list. The evaluator does not validate arguments itself. A step that
+expects an `error` asks the driver not to, so that malformed input can reach the target. The
+[CLI controller](qa-controllers.md) validates the arguments of every other step.
 
 Step checks (`expect`):
 
@@ -97,8 +98,10 @@ literal secrets. Key-based redaction applies to the whole value path and to text
 Target output over 256 KiB or nested deeper than 64 levels is not judged by value, and a scenario
 nested deeper than that is rejected.
 
-An explicit JSON-RPC invalid-params rejection (-32602) can satisfy an expected error alongside
-a tool result with isError. Timeouts, local schema failures and transport failures are execution errors.
+A JSON-RPC invalid-params error (-32602) sent by the target can satisfy an expected error, like
+a tool result with `isError`. The same code raised by the client, for example for a result that
+breaks the tool's output schema, cannot. Timeouts, local schema failures and transport failures
+are execution errors.
 
 ## Benchmarks
 

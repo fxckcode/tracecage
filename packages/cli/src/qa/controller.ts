@@ -93,7 +93,7 @@ class Run {
   readonly timer: ReturnType<typeof setTimeout>;
   ready?: Promise<QaSession>;
   report?: QaResult;
-  state = "starting";
+  state: "starting" | "ready" | "running" | "complete" | "stopped" | "expired" = "starting";
   constructor(
     readonly plan: Plan,
     seconds: number,
@@ -101,7 +101,7 @@ class Run {
     this.expires = Date.now() + seconds * 1000;
     this.timer = setTimeout(() => void this.stop("expired"), seconds * 1000);
   }
-  async stop(state = "stopped") {
+  async stop(state: "stopped" | "expired" = "stopped") {
     clearTimeout(this.timer);
     this.state = state;
     if (state === "expired" || !this.report) this.abort.abort();
@@ -240,7 +240,8 @@ export class Controller {
     const run = this.run;
     if (!run || args.sessionId !== run.id) throw new QaError("unknown_session");
     if (name === "qa_stop") return run.stop();
-    if (run.state === "stopped" || run.abort.signal.aborted) throw new QaError(run.state);
+    if (run.state === "stopped" || run.abort.signal.aborted)
+      throw new QaError(run.state === "expired" ? "expired" : "stopped");
     if (name === "qa_status") return { state: run.state, expires: run.expires };
     const target = await run.ready;
     if (!target) throw new QaError("not_ready");

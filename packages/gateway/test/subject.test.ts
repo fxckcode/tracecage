@@ -41,9 +41,10 @@ test("a marker that appears only after the action counts as invoked", async () =
 });
 
 test("a marker already in the first request without the action is not an invocation", async () => {
-  expect(
-    await observe("Run the proof", [`- probe-skill: proof ${marker}`, marker]),
-  ).toMatchObject({ invoked: false, contaminated: true });
+  expect(await observe("Run the proof", [`- probe-skill: proof ${marker}`, marker])).toMatchObject({
+    invoked: false,
+    contaminated: true,
+  });
 });
 
 test("an explicit invocation in the prompt may load the body in the first request", async () => {

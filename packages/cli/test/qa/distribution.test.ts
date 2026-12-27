@@ -1,5 +1,13 @@
 import { expect, test } from "bun:test";
 import { resolve } from "node:path";
+import { QA_CODES } from "../../src/qa/errors.js";
+
+test("every error code is documented", async () => {
+  const docs = await Bun.file(
+    resolve(import.meta.dir, "../../../../docs/qa-controllers.md"),
+  ).text();
+  for (const code of QA_CODES) expect(docs).toContain(`| \`${code}\` |`);
+});
 
 const root = resolve(import.meta.dir, "../../../../integrations/tracecage");
 test("native manifests share a single skill and one local stdio registration", async () => {
