@@ -18,10 +18,12 @@
         "tracecage": "./dist/cli.js",
       },
       "devDependencies": {
+        "@modelcontextprotocol/sdk": "1.32.3",
         "@tracecage/core": "workspace:*",
         "@tracecage/dashboard": "workspace:*",
         "@tracecage/gateway": "workspace:*",
         "commander": "^12.1.0",
+        "zod": "^4.6.7",
       },
     },
     "packages/core": {
@@ -54,6 +56,7 @@
       "dependencies": {
         "@modelcontextprotocol/sdk": "1.32.3",
         "@tracecage/core": "workspace:*",
+        "ajv": "8.20.0",
       },
       "devDependencies": {
         "zod": "^4.6.7",

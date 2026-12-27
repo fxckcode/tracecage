@@ -168,6 +168,12 @@ export async function evaluateQaScenario(
         signal,
       );
       if (signal?.aborted) return "cancelled";
+      if (
+        response.errorKind === "json_rpc" &&
+        step.expect.some((check) => check.type === "error")
+      ) {
+        return { ...response, content: [{ type: "text", text: response.protocolError }] };
+      }
       return response.protocolError ?? response;
     } catch (error) {
       return signal?.aborted ? "cancelled" : message(error);

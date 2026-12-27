@@ -1,15 +1,19 @@
+import { execFile } from "node:child_process";
 /**
  * Entry point run with Node inside a QA sandbox. It stages the snapshot it receives on stdin,
  * starts the one target and drives it with the MCP SDK for as long as stdin stays open.
  */
-import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { lstatSync, readFileSync, readdirSync } from "node:fs";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { McpError } from "@modelcontextprotocol/sdk/types.js";
 import type { DriverMessage, DriverRequest, McpServerConfig } from "@tracecage/core";
+import { Ajv } from "ajv";
 import { bridge } from "./bridge.js";
 import { type GatewayConfig, recorderFor, upstreamFor } from "./config.js";
 
@@ -18,6 +22,42 @@ const send = (message: DriverMessage) => process.stdout.write(`${JSON.stringify(
 const running = new Map<number, AbortController>();
 const client = new Client({ name: "tracecage-qa", version: "1" });
 let closing = false;
+const schemas = new Map<string, object>();
+let baseline: Map<string, string> | undefined;
+
+// Only path changes cross the sandbox boundary, never file contents.
+function inventory() {
+  const files = new Map<string, string>();
+  function visit(dir: string) {
+    for (const name of readdirSync(dir)) {
+      const path = dir ? `${dir}/${name}` : name;
+      const stat = lstatSync(path);
+      if (stat.isDirectory()) visit(path);
+      else {
+        if (!stat.isFile() || files.size >= 10000) throw new Error("unsupported workspace");
+        files.set(
+          path,
+          `${stat.mode}:${createHash("sha256").update(readFileSync(path)).digest("hex")}`,
+        );
+      }
+    }
+  }
+  visit(".");
+  return files;
+}
+
+function changes() {
+  if (!baseline) throw new Error("workspace evidence unavailable");
+  const before = baseline;
+  const after = inventory();
+  return {
+    added: [...after.keys()].filter((path) => !before.has(path)),
+    deleted: [...before.keys()].filter((path) => !after.has(path)),
+    modified: [...before.keys()].filter(
+      (path) => after.has(path) && after.get(path) !== before.get(path),
+    ),
+  };
+}
 
 async function init(request: Extract<DriverRequest, { op: "init" }>): Promise<void> {
   for (const file of request.files) {
@@ -30,6 +70,11 @@ async function init(request: Extract<DriverRequest, { op: "init" }>): Promise<vo
     await run(command, args, { timeout: request.timeoutMs }).catch((error) => {
       throw new Error(`prepare step failed: ${error.message}`);
     });
+  }
+  try {
+    baseline = inventory();
+  } catch {
+    baseline = undefined;
   }
   const server: McpServerConfig = { name: "target", transport: "stdio", ...request.target };
   const config: GatewayConfig = {
@@ -53,11 +98,22 @@ async function init(request: Extract<DriverRequest, { op: "init" }>): Promise<vo
 async function handle(request: DriverRequest): Promise<unknown> {
   if (request.op === "init") return init(request);
   if (request.op === "cancel") return running.get(request.target)?.abort();
+  if (request.op === "workspace") return changes();
   const abort = new AbortController();
   running.set(request.id, abort);
   const options = { timeout: request.timeoutMs, signal: abort.signal };
   try {
     if (request.op === "call") {
+      if (request.validate) {
+        // Compile untrusted schemas only in the isolated process.
+        const schema = schemas.get(request.name);
+        if (
+          !schema ||
+          !new Ajv({ strict: false, ownProperties: true }).validate(schema, request.args)
+        ) {
+          throw Object.assign(new Error("invalid tool arguments"), { kind: "invalid_args" });
+        }
+      }
       const params = { name: request.name, arguments: request.args };
       return await client.callTool(params, undefined, options);
     }
@@ -66,6 +122,7 @@ async function handle(request: DriverRequest): Promise<unknown> {
     // Bounded, so a target cannot page forever.
     for (let page = 0; page < 20; page++) {
       const result = await client.listTools(cursor ? { cursor } : {}, options);
+      for (const tool of result.tools) schemas.set(tool.name, tool.inputSchema);
       tools.push(...result.tools);
       cursor = result.nextCursor;
       if (!cursor) break;
@@ -81,7 +138,13 @@ lines.on("line", (line) => {
   const request = JSON.parse(line) as DriverRequest;
   handle(request).then(
     (result) => send({ id: request.id, ok: true, result }),
-    (error: Error) => send({ id: request.id, ok: false, error: error.message }),
+    (error: Error & { kind?: "invalid_args" }) =>
+      send({
+        id: request.id,
+        ok: false,
+        error: error.message,
+        kind: error instanceof McpError && error.code === -32602 ? "json_rpc" : error.kind,
+      }),
   );
 });
 lines.on("close", () => {

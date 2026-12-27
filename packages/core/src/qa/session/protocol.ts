@@ -15,13 +15,21 @@ export type DriverRequest =
       redaction: RedactionOptions;
       timeoutMs: number;
     }
+  | { id: number; op: "workspace"; timeoutMs: number }
   | { id: number; op: "list"; timeoutMs: number }
-  | { id: number; op: "call"; name: string; args: Record<string, unknown>; timeoutMs: number }
+  | {
+      id: number;
+      op: "call";
+      validate?: boolean;
+      name: string;
+      args: Record<string, unknown>;
+      timeoutMs: number;
+    }
   | { id: number; op: "cancel"; target: number };
 
 export type DriverMessage =
   | { id: number; ok: true; result?: unknown }
-  | { id: number; ok: false; error: string }
+  | { id: number; ok: false; error: string; kind?: "json_rpc" | "invalid_args" }
   /** A recorded MCP exchange. */
   | { event: unknown }
   /** The target went away; no further operation can succeed. */

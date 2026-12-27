@@ -8,7 +8,8 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.3",
-    "@tracecage/core": "workspace:*"
+    "@tracecage/core": "workspace:*",
+    "ajv": "8.20.0"
   },
   "devDependencies": {
     "zod": "^4.6.7"

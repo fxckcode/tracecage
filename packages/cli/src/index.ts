@@ -21,6 +21,8 @@ import pkg from "../package.json" with { type: "json" };
 import { printComparison, runBatch } from "./batch.js";
 import { readRunDiff } from "./diff-command.js";
 import { runQa } from "./qa-command.js";
+import { failure } from "./qa/controller.js";
+import { bridgeQa, serveQa } from "./qa/transport.js";
 import { authAgent, runAgent } from "./runner.js";
 import { SAMPLE_CONFIG } from "./sample-config.js";
 
@@ -196,6 +198,28 @@ export function createProgram(programOptions: CreateProgramOptions = {}): Comman
       },
     );
 
+  program
+    .command("mcp")
+    .description("Serve scoped QA tools on stdio")
+    .action(async () => {
+      try {
+        await serveQa(programOptions.env ?? process.env);
+      } catch (error) {
+        console.error(failure(error).code);
+        process.exitCode = 1;
+      }
+    });
+  program
+    .command("qa-json")
+    .option("--validate", "Preview without starting Docker")
+    .description("Read a scoped QA plan from stdin")
+    .action(async (options: { validate?: boolean }) => {
+      const result = await bridgeQa(programOptions.env ?? process.env, !!options.validate).catch(
+        failure,
+      );
+      console.log(JSON.stringify(result));
+      if (!result.ok) process.exitCode = 1;
+    });
   program
     .command("qa")
     .description("Test a local stdio MCP server in a disposable offline sandbox, without an agent")

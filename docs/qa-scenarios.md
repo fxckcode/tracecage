@@ -97,8 +97,8 @@ literal secrets. Key-based redaction applies to the whole value path and to text
 Target output over 256 KiB or nested deeper than 64 levels is not judged by value, and a scenario
 nested deeper than that is rejected.
 
-A `protocolError` is always an execution error: the driver cannot tell a JSON-RPC rejection from
-a timeout, so an `error` check only matches a tool result with `isError`.
+An explicit JSON-RPC invalid-params rejection (-32602) can satisfy an expected error alongside
+a tool result with isError. Timeouts, local schema failures and transport failures are execution errors.
 
 ## Benchmarks
 

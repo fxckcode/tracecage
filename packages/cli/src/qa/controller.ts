@@ -1,0 +1,226 @@
+import { randomUUID } from "node:crypto";
+import { realpathSync } from "node:fs";
+import {
+  type QaResult,
+  type QaScenario,
+  type QaSession,
+  evaluateQaScenario,
+  loadQaProfile,
+  openQaSession,
+  qaScenarioSchema,
+  redact,
+  takeSnapshot,
+} from "@tracecage/core";
+import { buildQaDriverBundle } from "@tracecage/gateway";
+import { z } from "zod";
+
+const session = z.strictObject({ sessionId: z.uuid() });
+export const operations = {
+  qa_plan: z.strictObject({ scenario: qaScenarioSchema.optional() }),
+  qa_start: z.strictObject({ planId: z.uuid() }),
+  qa_tools: session,
+  qa_call: session,
+  qa_status: session,
+  qa_report: session,
+  qa_stop: session,
+};
+
+export class QaError extends Error {}
+export function failure(error: unknown) {
+  return { ok: false, code: error instanceof QaError ? error.message : "execution_error" };
+}
+
+export function scope(env: NodeJS.ProcessEnv) {
+  const root = env.TRACECAGE_QA_ROOT;
+  const name = env.TRACECAGE_QA_PROFILE;
+  if (!root || !name) throw new QaError("scope_required");
+  const profile = loadQaProfile(root, name);
+  const tools =
+    env.TRACECAGE_QA_TOOLS?.split(",")
+      .map((s) => s.trim())
+      .filter(Boolean) ?? [];
+  if (
+    /^tracecage(?:\.exe)?$/i.test(profile.target.command.split(/[\\/]/).pop() ?? "") ||
+    (profile.target.args.includes("mcp") &&
+      profile.target.args.some((a) => a.includes("tracecage")))
+  )
+    throw new QaError("recursive_target");
+  return { root: realpathSync(root), name, profile, tools, home: env.TRACECAGE_HOME };
+}
+
+type Scope = ReturnType<typeof scope>;
+interface Plan {
+  id: string;
+  snapshot: string;
+  scenario?: QaScenario;
+}
+
+class Run {
+  readonly id = randomUUID();
+  readonly abort = new AbortController();
+  readonly expires: number;
+  readonly timer: ReturnType<typeof setTimeout>;
+  ready?: Promise<QaSession>;
+  report?: QaResult;
+  state = "starting";
+  constructor(
+    readonly plan: Plan,
+    seconds: number,
+  ) {
+    this.expires = Date.now() + seconds * 1000;
+    this.timer = setTimeout(() => void this.stop("expired"), seconds * 1000);
+  }
+  async stop(state = "stopped") {
+    clearTimeout(this.timer);
+    this.state = state;
+    if (this.state === "expired" || !this.report) this.abort.abort();
+    const session = await this.ready?.catch(() => undefined);
+    await session?.close();
+    return { stopped: true };
+  }
+}
+
+// One stdio connection owns one active run. No caller-supplied paths or command strings.
+export class Controller {
+  private plan?: Plan;
+  private run?: Run;
+  constructor(private readonly policy: Scope) {}
+
+  private preview(scenario?: QaScenario) {
+    const { root, profile, name, tools } = this.policy;
+    const benchmark = scenario?.benchmark;
+    if (scenario?.steps.some((step) => !tools.includes(step.tool)))
+      throw new QaError("tool_denied");
+    const calls =
+      (scenario?.steps.length ?? 0) + (benchmark ? benchmark.samples + benchmark.warmup : 0);
+    if (calls > profile.limits.max_calls) throw new QaError("budget_exceeded");
+    const snapshot = takeSnapshot(root, profile.include).id;
+    this.plan = { id: randomUUID(), snapshot, scenario };
+    return {
+      planId: this.plan.id,
+      profile: name,
+      snapshot,
+      mode: "direct",
+      tools,
+      calls,
+      limits: profile.limits,
+      network: "none",
+      writes: "disposable workspace",
+      fixture: "approved snapshot",
+    };
+  }
+
+  private async start(planId: string, signal?: AbortSignal) {
+    const plan = this.plan;
+    if (!plan || plan.id !== planId) throw new QaError("invalid_plan");
+    if (this.run && !["stopped", "expired"].includes(this.run.state)) throw new QaError("busy");
+    this.plan = undefined;
+    const { root, profile, name, home } = this.policy;
+    const snapshot = takeSnapshot(root, profile.include);
+    if (
+      snapshot.id !== plan.snapshot ||
+      JSON.stringify(loadQaProfile(root, name)) !== JSON.stringify(profile)
+    )
+      throw new QaError("plan_changed");
+    const run = new Run(plan, profile.limits.lifetime_seconds);
+    this.run = run;
+    const cancel = () => void run.stop();
+    signal?.addEventListener("abort", cancel, { once: true });
+    try {
+      run.ready = buildQaDriverBundle().then((driverBundle) =>
+        openQaSession({
+          root,
+          profile: name,
+          home,
+          driverBundle,
+          approved: { profile, snapshot },
+          signal: run.abort.signal,
+        }),
+      );
+      const target = await run.ready;
+      run.abort.signal.throwIfAborted();
+      run.state = "ready";
+      return {
+        sessionId: run.id,
+        traceId: target.runId,
+        expires: run.expires,
+        dashboard: `http://127.0.0.1:4319/#/runs/${target.runId}`,
+      };
+    } catch (error) {
+      await run.stop();
+      if (/docker|image .*not available/i.test(String(error)))
+        throw new QaError("docker_unavailable");
+      throw new QaError("start_failed");
+    } finally {
+      signal?.removeEventListener("abort", cancel);
+    }
+  }
+
+  async invoke(
+    name: string,
+    input: unknown,
+    signal?: AbortSignal,
+  ): Promise<Record<string, unknown>> {
+    signal?.throwIfAborted();
+    if (!Object.hasOwn(operations, name) || Buffer.byteLength(JSON.stringify(input) ?? "") > 65536)
+      throw new QaError("invalid_request");
+    const parsed = operations[name as keyof typeof operations].safeParse(input);
+    if (!parsed.success) throw new QaError("invalid_request");
+    const args = parsed.data;
+    if ("planId" in args) return this.start(args.planId, signal);
+    if (!("sessionId" in args)) return this.preview(args.scenario);
+    const run = this.run;
+    if (!run || args.sessionId !== run.id) throw new QaError("unknown_session");
+    if (name === "qa_stop") return run.stop();
+    if (run.state === "stopped" || run.abort.signal.aborted) throw new QaError(run.state);
+    if (name === "qa_status") return { state: run.state, expires: run.expires };
+    const target = await run.ready;
+    if (!target) throw new QaError("not_ready");
+    const allowedTools = this.policy.tools;
+    const clean = (value: unknown) => redact(value, { ...target.redaction, maxBytes: 65536 });
+    if (name === "qa_tools") {
+      const tools = (await target.listTools()).filter((t) => allowedTools.includes(t.name));
+      return { untrustedTools: clean(tools) };
+    }
+    if (name === "qa_report") {
+      if (!run.report) throw new QaError("not_ready");
+      return { report: clean(run.report) };
+    }
+    if (run.state !== "ready" || !run.plan.scenario) throw new QaError("not_callable");
+    run.state = "running";
+    const cancel = () => void run.stop();
+    signal?.addEventListener("abort", cancel, { once: true });
+    try {
+      const scenario = run.plan.scenario;
+      let invalid = false;
+      run.report = await evaluateQaScenario(scenario, {
+        driver: {
+          listTools: () => target.listTools(),
+          async callTool(tool, args, options) {
+            const result = await target.callTool(tool, args, { ...options, validate: true });
+            invalid ||= result.errorKind === "invalid_args";
+            return result;
+          },
+        },
+        traceId: target.runId,
+        redaction: target.redaction,
+        allowedTools,
+        signal: run.abort.signal,
+        collectEvidence: scenario.checks.some((c) => c.type === "workspace")
+          ? async () => ({ workspacePaths: await target.workspacePaths() })
+          : undefined,
+      });
+      run.abort.signal.throwIfAborted();
+      run.state = "complete";
+      if (invalid) throw new QaError("invalid_args");
+      if (run.report.error) throw new QaError("unsupported_target");
+      return { traceId: target.runId, verdict: run.report.verdict };
+    } finally {
+      signal?.removeEventListener("abort", cancel);
+    }
+  }
+
+  async close() {
+    await this.run?.stop();
+  }
+}
