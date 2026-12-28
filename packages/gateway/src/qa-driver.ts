@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 /**
  * Entry point run with Node inside a QA sandbox. It stages the snapshot it receives on stdin,
  * starts the one target and drives it with the MCP SDK for as long as stdin stays open.
@@ -6,10 +6,12 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, readdirSync } from "node:fs";
 import { mkdirSync, writeFileSync } from "node:fs";
+import { connect } from "node:net";
 import { dirname, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { getDefaultEnvironment } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpError } from "@modelcontextprotocol/sdk/types.js";
 import type { DriverMessage, DriverRequest, McpServerConfig } from "@tracecage/core";
@@ -24,7 +26,9 @@ const send = (message: DriverMessage) => process.stdout.write(`${JSON.stringify(
 const running = new Map<number, AbortController>();
 /** Marks an error object the target itself sent, which nothing it sends can imitate. */
 const fromServer = {};
-const client = new Client({ name: "tracecage-qa", version: "1" });
+/** One connection per identity; "" is the target as configured. */
+const clients = new Map<string, Promise<Client>>();
+let setup: Extract<DriverRequest, { op: "init" }> | undefined;
 let closing = false;
 const schemas = new Map<string, object>();
 let baseline: Map<string, string> | undefined;
@@ -80,29 +84,93 @@ async function init(request: Extract<DriverRequest, { op: "init" }>): Promise<vo
   } catch {
     baseline = undefined;
   }
-  const server: McpServerConfig = { name: "target", transport: "stdio", ...request.target };
-  const config: GatewayConfig = {
-    eventsPath: "",
-    port: 0,
-    servers: [server],
-    redaction: request.redaction,
-  };
+  setup = request;
+  if (request.target.url) await serve(request);
+  // With identities, each connects when first used: the bare target may refuse to talk.
+  if (!request.identities) await clientFor("");
+}
+
+/** Starts an HTTP target and waits until it accepts connections. */
+async function serve({ target, timeoutMs }: Extract<DriverRequest, { op: "init" }>) {
+  const child = spawn(target.command, target.args, {
+    env: { ...getDefaultEnvironment(), ...target.env },
+    // Its output must not reach the protocol on stdout.
+    stdio: ["ignore", 2, 2],
+  });
+  let exited = false;
+  child.on("error", () => {
+    exited = true;
+  });
+  child.on("exit", () => {
+    exited = true;
+    if (!closing) send({ closed: "the target process exited" });
+  });
+  process.on("exit", () => child.kill("SIGKILL"));
+  const url = new URL(target.url as string);
+  const host = url.hostname.replace(/^\[|\]$/g, "");
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const listening = await new Promise<boolean>((ready) => {
+      const socket = connect({ host, port: Number(url.port || 80) });
+      socket.once("connect", () => ready(true)).once("error", () => ready(false));
+      socket.once("close", () => ready(false));
+      socket.once("connect", () => socket.destroy());
+    });
+    if (listening) return;
+    if (exited) throw new Error("the start command exited before the server was ready");
+    if (Date.now() > deadline) throw new Error(`nothing listened on ${url.host} in time`);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+}
+
+async function open(as: string): Promise<Client> {
+  if (!setup) throw new Error("the session is not initialized");
+  const { target, identities, redaction, subject, timeoutMs } = setup;
+  const identity = as ? identities?.[as] : undefined;
+  if (as && !identity) throw new Error(`unknown identity "${as}"`);
+  const name = as ? `target:${as}` : "target";
+  const server: McpServerConfig = target.url
+    ? {
+        name,
+        transport: target.transport ?? "streamable_http",
+        url: target.url,
+        headers: { ...target.headers, ...identity?.headers },
+      }
+    : {
+        name,
+        transport: "stdio",
+        command: target.command,
+        args: target.args,
+        env: { ...target.env, ...identity?.env },
+      };
+  const config: GatewayConfig = { eventsPath: "", port: 0, servers: [server], redaction };
   const [near, far] = InMemoryTransport.createLinkedPair();
   await bridge(
     far,
-    request.subject ? await subjectTransport(request.subject) : upstreamFor(server),
+    subject ? await subjectTransport(subject) : upstreamFor(server),
     recorderFor(config, server, (event) => send({ event })),
   );
+  const client = new Client({ name: "tracecage-qa", version: "1" });
   client.onclose = () => {
     if (!closing) send({ closed: "the target closed the connection" });
   };
-  await client.connect(near, { timeout: request.timeoutMs });
+  await client.connect(near, { timeout: timeoutMs });
   // The SDK client raises invalid params too, e.g. for a result that breaks its output schema.
   const receive = near.onmessage;
   near.onmessage = (message, extra) => {
     if ("error" in message && message.error.code === -32602) message.error.data = fromServer;
     receive?.(message, extra);
   };
+  return client;
+}
+
+function clientFor(as: string): Promise<Client> {
+  let client = clients.get(as);
+  if (!client) {
+    client = open(as);
+    clients.set(as, client);
+  }
+  return client;
 }
 
 async function handle(request: DriverRequest): Promise<unknown> {
@@ -113,10 +181,15 @@ async function handle(request: DriverRequest): Promise<unknown> {
   running.set(request.id, abort);
   const options = { timeout: request.timeoutMs, signal: abort.signal };
   try {
+    const as = request.as ?? "";
+    const client = await clientFor(as);
     if (request.op === "call") {
       if (request.validate) {
         // Compile untrusted schemas only in the isolated process.
-        const schema = schemas.get(request.name);
+        // A tool hidden from this identity is still checked against its published schema.
+        const schema =
+          schemas.get(`${as}\0${request.name}`) ??
+          [...schemas].find(([key]) => key.endsWith(`\0${request.name}`))?.[1];
         const Validator =
           schema &&
           "$schema" in schema &&
@@ -138,7 +211,7 @@ async function handle(request: DriverRequest): Promise<unknown> {
     // Bounded, so a target cannot page forever.
     for (let page = 0; page < 20; page++) {
       const result = await client.listTools(cursor ? { cursor } : {}, options);
-      for (const tool of result.tools) schemas.set(tool.name, tool.inputSchema);
+      for (const tool of result.tools) schemas.set(`${as}\0${tool.name}`, tool.inputSchema);
       tools.push(...result.tools);
       cursor = result.nextCursor;
       if (!cursor) break;
@@ -166,5 +239,6 @@ lines.on("line", (line) => {
 lines.on("close", () => {
   closing = true;
   // Closing the client closes the target's stdin, which the SDK escalates to a kill.
-  void client.close().finally(() => process.exit(0));
+  const closed = [...clients.values()].map((client) => client.then((c) => c.close()));
+  void Promise.allSettled(closed).then(() => process.exit(0));
 });

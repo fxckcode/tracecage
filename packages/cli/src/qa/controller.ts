@@ -140,6 +140,12 @@ export class Controller {
       throw new QaError("external_target");
     if (scenario?.steps.some((step) => !tools.includes(step.tool)))
       throw new QaError("tool_denied");
+    const identities = [
+      ...(scenario?.steps.map((step) => step.as) ?? []),
+      ...(scenario?.checks.map((check) => (check.type === "tools" ? check.as : undefined)) ?? []),
+    ];
+    if (identities.some((as) => as !== undefined && !Object.hasOwn(profile.identities ?? {}, as)))
+      throw new QaError("invalid_request");
     const calls =
       (scenario?.steps.length ?? 0) + (benchmark ? benchmark.samples + benchmark.warmup : 0);
     if (calls > profile.limits.max_calls) throw new QaError("budget_exceeded");
@@ -268,7 +274,7 @@ export class Controller {
       const subject = this.policy.subject;
       run.report = await evaluateQaScenario(scenario, {
         driver: {
-          listTools: () => target.listTools(),
+          listTools: (identity) => target.listTools(identity),
           async callTool(tool, args, options) {
             const result = await target.callTool(tool, args, {
               ...options,

@@ -51,6 +51,7 @@ const scenarioCheck = z.discriminatedUnion("type", [
   z
     .strictObject({
       type: z.literal("tools"),
+      as: id.optional(),
       present: toolNames.optional(),
       absent: toolNames.optional(),
       only: toolNames.optional(),
@@ -61,6 +62,8 @@ const scenarioCheck = z.discriminatedUnion("type", [
 const step = z.strictObject({
   id,
   tool: id,
+  /** An identity of the profile. */
+  as: id.optional(),
   args: z.record(z.string(), z.json()).default({}),
   timeoutMs: z.number().int().min(1).max(MAX_TIMEOUT_MS).default(30_000),
   expect: z.array(stepCheck).min(1).max(20),

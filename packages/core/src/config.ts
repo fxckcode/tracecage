@@ -161,14 +161,40 @@ const bounded = (fallback: number, max: number) =>
 
 const qaProfileSchema = z
   .object({
-    /** A local stdio server, started inside the sandbox with the snapshot as its cwd. */
+    /**
+     * A local server, started inside the sandbox with the snapshot as its cwd. It speaks
+     * stdio, or HTTP when `url` names where it listens.
+     */
     target: z
       .object({
         command: z.string().min(1),
         args: z.array(z.string()).default([]),
         env: z.record(z.string(), z.string()).default({}),
+        url: z
+          .string()
+          .url()
+          .refine((value) => {
+            const { protocol, hostname } = new URL(value);
+            return protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(hostname);
+          }, "must be an http loopback URL: the sandbox has no network")
+          .optional(),
+        transport: z.enum(["streamable_http", "sse"]).optional(),
+        headers: z.record(z.string(), z.string()).optional(),
       })
       .strict(),
+    /** Who a scenario step can act as: environment (stdio) or headers (HTTP) on top. */
+    identities: z
+      .record(
+        z.string().regex(/^[\w-]{1,32}$/),
+        z
+          .object({
+            env: z.record(z.string(), z.string()).optional(),
+            headers: z.record(z.string(), z.string()).optional(),
+          })
+          .strict(),
+      )
+      .refine((all) => Object.keys(all).length <= 5, "at most 5 identities")
+      .optional(),
     /** Files and directories, relative to the project root, copied into the sandbox. */
     include: z.array(z.string().min(1)).min(1),
     /** Optional build step (argv), run inside the sandbox before the target, without network. */
@@ -188,7 +214,16 @@ const qaProfileSchema = z
       .prefault({}),
     redaction: redactionSchema.prefault({}),
   })
-  .strict();
+  .strict()
+  .superRefine((profile, ctx) => {
+    const issue = (message: string) => ctx.addIssue({ code: "custom", message });
+    const { url, headers, transport } = profile.target;
+    if (!url && (headers || transport)) issue("target.headers and transport need target.url");
+    for (const [name, identity] of Object.entries(profile.identities ?? {})) {
+      if (url && identity.env) issue(`identity "${name}": an HTTP server takes headers, not env`);
+      if (!url && identity.headers) issue(`identity "${name}": headers need target.url`);
+    }
+  });
 export type QaProfile = z.infer<typeof qaProfileSchema>;
 
 const qaConfigSchema = z
@@ -224,6 +259,8 @@ export const qaInputSchema = z
           .object({
             tool: z.string().min(1),
             args: z.record(z.string(), z.unknown()).default({}),
+            /** An identity of the profile. */
+            as: z.string().optional(),
             timeout_ms: z.number().int().positive().optional(),
           })
           .strict(),

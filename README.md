@@ -77,6 +77,7 @@ package, which takes a few minutes. Each release also publishes the agent images
 ```bash
 git clone https://github.com/fxckcode/tracecage.git && cd tracecage
 bun install
+# Hangs behind a proxy that inspects TLS? bun install --cafile /path/to/your-ca.pem
 bun run build               # builds the CLI and the dashboard bundle
 bun run tracecage doctor
 ```
@@ -177,6 +178,30 @@ image instead). Snapshots are limited to 10000 files, 5 MiB each and 50 MiB in t
 
 The session needs the `tracecage/base` image. The first `tracecage run` builds it; from a checkout,
 `docker build -t tracecage/base docker/base` also does.
+
+#### HTTP servers and identities
+
+Give the target a `url` and `command` becomes its start command: it runs inside the sandbox, and
+the session waits (up to `call_timeout_seconds`) until the port accepts connections. The URL must
+be `http` on loopback, because the sandbox has no network.
+
+```yaml
+    target:
+      command: node
+      args: [server.mjs]
+      url: http://127.0.0.1:3000/mcp   # streamable HTTP; add `transport: sse` for SSE
+      headers: { X-Tenant: demo }
+    identities:                        # up to 5; a stdio target takes `env` instead of `headers`
+      admin: { headers: { Authorization: Bearer test-admin-token } }
+      guest: { headers: { Authorization: Bearer test-guest-token } }
+```
+
+A step or a `tools` check picks one with `"as": "guest"`. Each identity is its own connection; for a
+stdio target that is its own process, so they share files but not memory. Use throwaway test
+tokens: `env` and `headers` values are masked in traces and reports.
+
+Steps with assertions (negative checks, `tools/list` checks, values passed between steps and the
+pass/fail verdict) are [QA scenarios](docs/qa-scenarios.md), run with `tracecage qa-json`.
 
 From code, use `openQaSession` from `@tracecage/core` (`listTools`, `callTool`, `close`). See
 [the security model](docs/security.md#direct-qa-sessions) for the boundary.

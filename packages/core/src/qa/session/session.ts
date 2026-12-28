@@ -176,9 +176,17 @@ export async function openQaSession(options: OpenQaSessionOptions): Promise<QaSe
   const driver = readFileSync(options.driverBundle, "utf8");
   const docker = options.docker ?? dockerCli;
   const graceMs = options.graceMs ?? 5000;
+  const identities = Object.values(profile.identities ?? {});
+  const credentials = [profile.target, ...identities].flatMap((source) =>
+    Object.values({ ...source.env, ...source.headers }),
+  );
   const redaction: RedactionOptions = {
     ...profile.redaction,
-    secrets: Object.values(profile.target.env),
+    // A token is also masked on its own, without its "Bearer " prefix.
+    secrets: credentials.flatMap((value) => {
+      const token = /^(?:Bearer|Basic|Token) +(.+)$/i.exec(value)?.[1];
+      return token ? [value, token] : [value];
+    }),
   };
   const clean = (value: unknown) => redact(value, redaction);
   // Free text is bounded by the caller and must not be swapped for a truncation marker.
@@ -407,6 +415,7 @@ export async function openQaSession(options: OpenQaSessionOptions): Promise<QaSe
         subject: options.subject,
         prepare: profile.prepare,
         target: profile.target,
+        identities: profile.identities,
         redaction,
         timeoutMs,
       },
@@ -431,7 +440,7 @@ export async function openQaSession(options: OpenQaSessionOptions): Promise<QaSe
     return next;
   };
   let calls = 0;
-  let tools: QaToolInfo[] | undefined;
+  const tools = new Map<string, QaToolInfo[]>();
 
   return {
     runId,
@@ -448,13 +457,16 @@ export async function openQaSession(options: OpenQaSessionOptions): Promise<QaSe
           .object({ added: paths, modified: paths, deleted: paths })
           .parse(await request({ id: nextId++, op: "workspace", timeoutMs }, timeoutMs));
       }),
-    listTools: () =>
+    listTools: (identity) =>
       serialized(async () => {
-        tools ??= (await request(
-          { id: nextId++, op: "list", timeoutMs },
+        const known = tools.get(identity ?? "");
+        if (known) return known;
+        const listed = (await request(
+          { id: nextId++, op: "list", as: identity, timeoutMs },
           timeoutMs,
         )) as QaToolInfo[];
-        return tools;
+        tools.set(identity ?? "", listed);
+        return listed;
       }),
     callTool(name, args, call: QaCallOptions = {}) {
       return serialized(async (): Promise<QaCallResult> => {
@@ -471,7 +483,15 @@ export async function openQaSession(options: OpenQaSessionOptions): Promise<QaSe
         try {
           call.signal?.throwIfAborted();
           const result = (await request(
-            { id: nextId++, op: "call", validate: call.validate, name, args, timeoutMs: deadline },
+            {
+              id: nextId++,
+              op: "call",
+              as: call.identity,
+              validate: call.validate,
+              name,
+              args,
+              timeoutMs: deadline,
+            },
             deadline,
             call.signal,
           )) as { isError?: boolean; content?: unknown; structuredContent?: unknown };

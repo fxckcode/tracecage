@@ -121,10 +121,10 @@ function resolve(value: unknown, outputs: Map<string, unknown>, missing: string[
 
 async function unsupportedTools(
   scenario: QaScenario,
-  listed: { name: string }[],
+  listed: string[],
   options: EvaluateQaOptions,
 ) {
-  const discovered = new Set(listed.map((tool) => tool.name));
+  const discovered = new Set(listed);
   return scenario.steps
     .map((s) => s.tool)
     .filter((tool) => !discovered.has(tool) || options.allowedTools?.includes(tool) === false);
@@ -157,14 +157,25 @@ export async function evaluateQaScenario(
   if (!parsed.success) return rejected(`invalid scenario: ${z.prettifyError(parsed.error)}`);
   const scenario = parsed.data;
   result.scenario = scenario.name;
-  let tools: string[] | undefined;
+  /** Tool names by identity; "" is the target as configured. */
+  const tools = new Map<string, string[]>();
   try {
-    const needsTools = scenario.steps.length > 0 || scenario.checks.some((c) => c.type === "tools");
-    const listed = needsTools
-      ? await abortable(options.driver.listTools(), options.signal)
-      : undefined;
-    tools = listed?.map((tool) => tool.name);
-    const unsupported = await unsupportedTools(scenario, listed ?? [], options);
+    const users = [
+      ...scenario.steps.map((s) => s.as ?? ""),
+      ...scenario.checks.flatMap((c) => (c.type === "tools" ? [c.as ?? ""] : [])),
+    ];
+    for (const identity of new Set(users)) {
+      const listed = await abortable(
+        options.driver.listTools(identity || undefined),
+        options.signal,
+      );
+      tools.set(
+        identity,
+        listed.map((tool) => tool.name),
+      );
+    }
+    // Listed for anyone is enough: a step may assert that another identity is refused it.
+    const unsupported = await unsupportedTools(scenario, [...tools.values()].flat(), options);
     if (unsupported.length > 0) return rejected(`unsupported tools: ${unsupported.join(", ")}`);
   } catch (error) {
     return rejected(`tool discovery failed: ${message(error)}`);
@@ -202,6 +213,7 @@ export async function evaluateQaScenario(
       driver.callTool(step.tool, sent.get(step.id) ?? step.args, {
         signal,
         timeoutMs: step.timeoutMs,
+        ...(step.as === undefined ? {} : { identity: step.as }),
         ...(expectsError ? { validate: false } : {}),
       }),
       signal,
@@ -273,7 +285,10 @@ export async function evaluateQaScenario(
         ? unjudged("execution_error", failure)
         : broken
           ? unjudged("inconclusive", "the steps did not complete")
-          : judgeEvidence(check, { ...evidence, tools });
+          : judgeEvidence(check, {
+              ...evidence,
+              tools: check.type === "tools" ? tools.get(check.as ?? "") : undefined,
+            });
       add(null, check.type, judgement);
     }
   }
