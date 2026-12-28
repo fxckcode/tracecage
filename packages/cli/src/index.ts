@@ -219,13 +219,15 @@ export function createProgram(programOptions: CreateProgramOptions = {}): Comman
   program
     .command("qa-json")
     .option("--validate", "Preview without starting Docker")
-    .description("Read a scoped QA plan from stdin")
+    .description("Read a scoped QA plan from stdin; exits 1 unless the verdict is pass")
     .action(async (options: { validate?: boolean }) => {
       const result = await bridgeQa(programOptions.env ?? process.env, !!options.validate).catch(
         failure,
       );
       console.log(JSON.stringify(result));
-      if (!result.ok) process.exitCode = 1;
+      // Anything but a pass fails the command, so that CI cannot go green on it.
+      const report = "report" in result ? (result.report as { verdict?: string }) : undefined;
+      if (!result.ok || (report && report.verdict !== "pass")) process.exitCode = 1;
     });
   program
     .command("qa")

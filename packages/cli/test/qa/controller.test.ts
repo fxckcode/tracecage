@@ -371,3 +371,21 @@ test.skipIf(!live)(
   },
   30000,
 );
+test.skipIf(!live)(
+  "qa-json exits 1 when the scenario fails",
+  () => {
+    const env = project();
+    const failing = {
+      ...scenario,
+      steps: [{ id: "read", tool: "get", expect: [{ type: "equals", value: "never written" }] }],
+    };
+    const result = Bun.spawnSync([process.execPath, cli, "qa-json"], {
+      env: { ...env, PATH: process.env.PATH, HOME: process.env.HOME },
+      stdin: Buffer.from(JSON.stringify({ scenario: failing })),
+      timeout: 60000,
+    });
+    expect(JSON.parse(result.stdout.toString()).report.verdict).toBe("fail");
+    expect(result.exitCode).toBe(1);
+  },
+  90000,
+);

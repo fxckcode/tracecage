@@ -199,6 +199,7 @@ export class Controller {
             home,
             driverBundle,
             subject,
+            scenario: plan.scenario?.name,
             approved: { profile, snapshot },
             signal: run.abort.signal,
           });
@@ -320,6 +321,7 @@ export class Controller {
         if (verdict !== "pass" && run.report.verdict === "pass") run.report.verdict = verdict;
         if (data?.contaminated && !data.error) discountContaminated(run.report);
       }
+      target.conclude(run.report);
       run.abort.signal.throwIfAborted();
       run.state = "complete";
       if (invalid) throw new QaError("invalid_args");

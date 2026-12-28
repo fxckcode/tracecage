@@ -328,3 +328,13 @@ describe("formatStarted", () => {
     expect(formatStarted(before.getTime(), now)).toMatch(/5.*, .*9.*00/);
   });
 });
+
+test("a QA verdict is badged apart from a broken run", () => {
+  const badge = (verdict: string) =>
+    statusBadge({
+      status: "error",
+      errorClass: null,
+      errorMessage: `QA verdict: ${verdict} (1 of 2 checks did not pass)`,
+    }).label;
+  expect([badge("fail"), badge("inconclusive")]).toEqual(["Failed", "Inconclusive"]);
+});

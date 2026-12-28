@@ -223,3 +223,51 @@ describe("openQaSession", () => {
     expect(stored(env.home, "qa-old").run?.status).toBe("error");
   });
 });
+
+describe("scenario verdict", () => {
+  const report = (verdict: "pass" | "fail") => ({
+    version: 1 as const,
+    scenario: "deny write",
+    traceId: "t",
+    verdict,
+    checks: [{ step: "write", type: "error", verdict, expected: { error: true }, actual: "ok" }],
+  });
+
+  async function conclude(verdict: "pass" | "fail") {
+    const { root, home, driverBundle } = workspace();
+    const sandbox = fakeSandbox();
+    const session = await openQaSession({
+      root,
+      home,
+      driverBundle,
+      profile: "default",
+      scenario: "deny write",
+      docker: sandbox.docker,
+      attach: sandbox.attach,
+    });
+    session.conclude(report(verdict));
+    await session.close();
+    const store = openTraceStore({ home });
+    try {
+      return { run: store.getRun(session.runId), events: store.listEvents(session.runId) };
+    } finally {
+      store.close();
+    }
+  }
+
+  test("a failed verdict is stored with its checks and never reads as success", async () => {
+    const { run, events } = await conclude("fail");
+    expect(run).toMatchObject({
+      scenarioName: "deny write",
+      status: "error",
+      errorClass: null,
+      errorMessage: "QA verdict: fail (1 of 1 checks did not pass)",
+    });
+    expect(events.find((e) => e.type === "qa_check")?.message).toStartWith("fail write error ");
+  });
+
+  test("a passing verdict stays a success", async () => {
+    const { run } = await conclude("pass");
+    expect(run).toMatchObject({ status: "success", errorMessage: null });
+  });
+});
