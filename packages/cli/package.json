@@ -14,7 +14,7 @@
     "url": "https://github.com/fxckcode/tracecage/issues"
   },
   "bin": {
-    "tracecage": "./dist/cli.js"
+    "tracecage": "dist/cli.js"
   },
   "files": [
     "dist"
