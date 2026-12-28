@@ -33,6 +33,46 @@ describe("tracecage init", () => {
     }
   });
 
+  test("writes a workspace whose MCP server answers the sample prompt", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "tracecage-"));
+    try {
+      await run(["init", "--path", dir]);
+      const config = parseConfig(readFileSync(join(dir, "tracecage.yaml"), "utf8"));
+      const [server] = config.mcp_servers;
+      if (server?.transport !== "stdio") throw new Error("expected a stdio server");
+      const request = (id: number, method: string, params: object) =>
+        `${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`;
+      const proc = Bun.spawn([server.command, ...server.args], {
+        cwd: join(dir, config.workspace),
+        stdin: new Blob([
+          request(1, "initialize", { protocolVersion: "2025-06-18" }),
+          request(2, "tools/call", { name: "echo", arguments: { text: "hello" } }),
+        ]),
+        stdout: "pipe",
+      });
+      const replies = (await new Response(proc.stdout).text()).trim().split("\n");
+      expect(await proc.exited).toBe(0);
+      expect(JSON.parse(replies[1] ?? "").result.content).toEqual([
+        { type: "text", text: "hello" },
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("keeps a server the workspace already has, even with --force", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "tracecage-"));
+    try {
+      await run(["init", "--path", dir]);
+      const server = join(dir, "workspace", "echo-server.mjs");
+      writeFileSync(server, "mine");
+      expect(await run(["init", "--path", dir, "--force"])).toBe(0);
+      expect(readFileSync(server, "utf8")).toBe("mine");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("refuses to overwrite without --force", async () => {
     const dir = mkdtempSync(join(tmpdir(), "tracecage-"));
     try {
@@ -53,6 +93,7 @@ describe("tracecage run --agents", () => {
     try {
       await run(["init", "--path", dir]);
       const configPath = join(dir, "tracecage.yaml");
+      rmSync(join(dir, "workspace"), { recursive: true });
 
       expect(await run(["run", "--config", configPath, "--agents", "bogus"])).toBe(1);
       expect(await run(["run", "--config", configPath, "--agents", "agy"])).toBe(1);
