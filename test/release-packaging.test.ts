@@ -22,7 +22,7 @@ describe("publishable CLI packaging and version sync", () => {
 
     expect(cliPkg.name).toBe("tracecage");
     expect(cliPkg.private).toBeUndefined();
-    expect(cliPkg.bin?.tracecage).toBe("./dist/cli.js");
+    expect(cliPkg.bin?.tracecage).toBe("dist/cli.js");
     expect(cliPkg.files).toContain("dist");
     for (const [dep, spec] of Object.entries(cliPkg.dependencies ?? {})) {
       expect(spec.startsWith("workspace:")).toBe(false);
