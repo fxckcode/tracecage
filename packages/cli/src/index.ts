@@ -1,4 +1,4 @@
-import { existsSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import {
@@ -24,7 +24,7 @@ import { runQa } from "./qa-command.js";
 import { failure } from "./qa/errors.js";
 import { bridgeQa, serveQa } from "./qa/transport.js";
 import { authAgent, runAgent } from "./runner.js";
-import { SAMPLE_CONFIG } from "./sample-config.js";
+import { SAMPLE_CONFIG, SAMPLE_SERVER } from "./sample-config.js";
 
 export interface CreateProgramOptions {
   /** Environment used for tracecage state resolution; tests supply an isolated home. */
@@ -88,7 +88,7 @@ export function createProgram(programOptions: CreateProgramOptions = {}): Comman
 
   program
     .command("init")
-    .description("Scaffold a sample tracecage.yaml scenario config")
+    .description("Scaffold a sample tracecage.yaml scenario and its workspace")
     .option("--force", "overwrite an existing tracecage.yaml")
     .option("--path <dir>", "directory to write tracecage.yaml into", ".")
     .action((options: { force?: boolean; path: string }) => {
@@ -98,8 +98,15 @@ export function createProgram(programOptions: CreateProgramOptions = {}): Comman
         process.exitCode = 1;
         return;
       }
+      // The sample names a workspace and a server inside it; keep a server the user already has.
+      const server = resolve(options.path, "workspace", "echo-server.mjs");
+      mkdirSync(dirname(server), { recursive: true });
       writeFileSync(target, SAMPLE_CONFIG);
       console.log(`Wrote ${target}`);
+      if (!existsSync(server)) {
+        writeFileSync(server, SAMPLE_SERVER);
+        console.log(`Wrote ${server}`);
+      }
     });
 
   program
