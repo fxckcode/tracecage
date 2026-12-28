@@ -393,3 +393,96 @@ describe("redaction survives path extraction", () => {
     expect(JSON.stringify(result)).not.toContain(secret);
   });
 });
+
+describe("negative and count checks", () => {
+  const rows: Handler = () => ({
+    content: text("2 rows"),
+    structuredContent: { rows: [{ name: "a" }, { name: "b" }], note: 'say "hi"' },
+  });
+  const verdict = async (check: unknown) => (await run(oneStep([check]), rows)).verdict;
+
+  test("not_contains searches the whole response, structured content included", async () => {
+    expect(await verdict({ type: "not_contains", value: "secret" })).toBe("pass");
+    expect(await verdict({ type: "not_contains", value: "rows" })).toBe("fail");
+    expect(await verdict({ type: "not_contains", value: 'say "hi"' })).toBe("fail");
+    expect(await verdict({ type: "not_contains", path: "rows", value: "b" })).toBe("fail");
+  });
+
+  test("a missing path proves nothing", async () => {
+    for (const type of ["not_contains", "not_equals"]) {
+      expect(await verdict({ type, path: "nope", value: "x" })).toBe("inconclusive");
+    }
+    expect(await verdict({ type: "count", path: "note", min: 0 })).toBe("inconclusive");
+  });
+
+  test("not_equals and count", async () => {
+    expect(await verdict({ type: "not_equals", path: "note", value: "x" })).toBe("pass");
+    expect(await verdict({ type: "count", path: "rows", equals: 2 })).toBe("pass");
+    expect(await verdict({ type: "count", path: "rows", max: 1 })).toBe("fail");
+    expect(await verdict({ type: "count", path: "rows" })).toBe("execution_error");
+  });
+
+  test("tools checks what is listed and what is not", async () => {
+    const listed = async (check: object) => {
+      const { driver } = fakeDriver({ read: rows, write: rows });
+      const scenario = {
+        version: 1,
+        name: "tools",
+        objective: "exposure",
+        checks: [{ type: "tools", ...check }],
+      };
+      return (await evaluateQaScenario(scenario, { driver })).verdict;
+    };
+    expect(await listed({ present: ["read"], absent: ["drop"] })).toBe("pass");
+    expect(await listed({ absent: ["write"] })).toBe("fail");
+    expect(await listed({ only: ["write", "read"] })).toBe("pass");
+    expect(await listed({ only: ["read"] })).toBe("fail");
+  });
+});
+
+describe("passing data between steps", () => {
+  const scenario = (from: string) => ({
+    version: 1,
+    name: "approve",
+    objective: "approve what was proposed",
+    steps: [
+      { id: "propose", tool: "propose", expect: [{ type: "success" }] },
+      {
+        id: "approve",
+        tool: "approve",
+        args: { ids: [{ $from: from }] },
+        expect: [{ type: "success" }],
+      },
+    ],
+  });
+  const tools = () => {
+    const seen: unknown[] = [];
+    const fake = fakeDriver({
+      propose: () => ({ content: text(JSON.stringify({ changeId: 41 })) }),
+      approve: (args) => {
+        seen.push(args);
+        return {};
+      },
+    });
+    return { ...fake, seen };
+  };
+
+  test("an argument takes the value an earlier step returned", async () => {
+    const { driver, seen } = tools();
+    const result = await evaluateQaScenario(scenario("propose.changeId"), { driver });
+    expect(result.verdict).toBe("pass");
+    expect(seen).toEqual([{ ids: [41] }]);
+  });
+
+  test("a value that is not there leaves the step unrun and inconclusive", async () => {
+    const { driver, calls } = tools();
+    const result = await evaluateQaScenario(scenario("propose.nope"), { driver });
+    expect(result.verdict).toBe("inconclusive");
+    expect(calls).toEqual(["propose"]);
+  });
+
+  test("only an earlier step can be referred to", async () => {
+    const result = await evaluateQaScenario(scenario("approve.id"), { driver: tools().driver });
+    expect(result.error).toContain("not an earlier step");
+  });
+});

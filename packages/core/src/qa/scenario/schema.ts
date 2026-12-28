@@ -5,6 +5,7 @@ const MAX_TIMEOUT_MS = 300_000;
 const id = z.string().min(1).max(100);
 const path = z.string().min(1).max(500);
 const count = z.number().int().min(0).max(10_000);
+const toolNames = z.array(id).min(1).max(100);
 
 const stepCheck = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("success") }),
@@ -12,6 +13,23 @@ const stepCheck = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("error"), contains: z.string().min(1).optional() }),
   z.strictObject({ type: z.literal("equals"), path: path.optional(), value: z.json() }),
   z.strictObject({ type: z.literal("contains"), path: path.optional(), value: z.string().min(1) }),
+  z.strictObject({ type: z.literal("not_equals"), path: path.optional(), value: z.json() }),
+  /** Without a path, the whole response is searched, structured content included. */
+  z.strictObject({
+    type: z.literal("not_contains"),
+    path: path.optional(),
+    value: z.string().min(1),
+  }),
+  /** How many items the array at `path` (or the whole output) has. */
+  z
+    .strictObject({
+      type: z.literal("count"),
+      path: path.optional(),
+      equals: count.optional(),
+      min: count.optional(),
+      max: count.optional(),
+    })
+    .refine((c) => (c.equals ?? c.min ?? c.max) !== undefined, "needs equals, min or max"),
 ]);
 
 const scenarioCheck = z.discriminatedUnion("type", [
@@ -29,6 +47,15 @@ const scenarioCheck = z.discriminatedUnion("type", [
     modified: z.array(path).max(1000).default([]),
     deleted: z.array(path).max(1000).default([]),
   }),
+  /** What `tools/list` exposes; `only` is the exact set. */
+  z
+    .strictObject({
+      type: z.literal("tools"),
+      present: toolNames.optional(),
+      absent: toolNames.optional(),
+      only: toolNames.optional(),
+    })
+    .refine((c) => (c.present ?? c.absent ?? c.only) !== undefined, "names no tools"),
 ]);
 
 const step = z.strictObject({
@@ -38,6 +65,21 @@ const step = z.strictObject({
   timeoutMs: z.number().int().min(1).max(MAX_TIMEOUT_MS).default(30_000),
   expect: z.array(stepCheck).min(1).max(20),
 });
+
+/** A step id and the dot path into its output, as written in `{ "$from": "id.path" }`. */
+export function parseReference(value: unknown): string | undefined {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const { $from } = value as { $from?: unknown };
+  return Object.keys(value).length === 1 && typeof $from === "string" ? $from : undefined;
+}
+
+/** Every reference in `value`. The caller bounds the nesting depth. */
+function references(value: unknown): string[] {
+  const reference = parseReference(value);
+  if (reference !== undefined) return [reference];
+  if (value === null || typeof value !== "object") return [];
+  return Object.values(value).flatMap(references);
+}
 
 const limitMs = z.number().positive().optional();
 
@@ -73,6 +115,15 @@ export const qaScenarioSchema = z
     if (scenario.steps.length + scenario.checks.length === 0) issue("nothing is asserted");
     if (new Set(scenario.steps.map((s) => s.id)).size !== scenario.steps.length) {
       issue("step ids must be unique");
+    }
+    const earlier: string[] = [];
+    for (const { id, args } of scenario.steps) {
+      for (const reference of references(args)) {
+        if (!earlier.some((s) => reference === s || reference.startsWith(`${s}.`))) {
+          issue(`step "${id}" refers to "${reference}", which is not an earlier step`);
+        }
+      }
+      earlier.push(id);
     }
     const timed = scenario.benchmark?.step;
     if (timed !== undefined && !scenario.steps.some((s) => s.id === timed)) {
