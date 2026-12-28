@@ -9,6 +9,10 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-121212.svg)](LICENSE)
 [![tested with TraceCage](docs/assets/badge.svg)](docs/branding.md)
 
+![TraceCage dashboard: a permission scenario fails, then passes, and agents are compared](docs/assets/demo.gif)
+
+<sub>The permission runs are real sandbox runs against an example server; the agent comparison is sample data.</sub>
+
 ## Why
 
 Agent CLIs call MCP tools, load skills and plugins, write files, and need credentials —
