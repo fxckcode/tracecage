@@ -128,6 +128,8 @@ async function open(as: string): Promise<Client> {
   const { target, identities, redaction, subject, timeoutMs } = setup;
   const identity = as ? identities?.[as] : undefined;
   if (as && !identity) throw new Error(`unknown identity "${as}"`);
+  // A subject brings its own transport, which would drop the identity and judge without it.
+  if (identity && subject) throw new Error("identities do not apply to a skill or plugin subject");
   const name = as ? `target:${as}` : "target";
   const server: McpServerConfig = target.url
     ? {

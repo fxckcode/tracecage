@@ -177,6 +177,17 @@ test("agent policy rejects unsupported bundles and missing invocation markers be
     "invalid_skill_or_marker",
   );
 });
+test("a skill or plugin subject refuses to act as an identity", async () => {
+  const plan = new Controller(scope(subject("claude", false))).invoke("qa_plan", {
+    scenario: {
+      version: 1,
+      name: "identity",
+      objective: "never applied silently",
+      checks: [{ type: "tools", as: "guest", present: ["observe"] }],
+    },
+  });
+  await expect(plan).rejects.toThrow("invalid_request");
+});
 for (const [agent, plugin] of [
   ["claude", false],
   ["claude", true],
