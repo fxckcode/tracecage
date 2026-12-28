@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.2.0](https://github.com/fxckcode/tracecage/compare/v0.1.2...v0.2.0) (2026-12-28)
+
+
+### Features
+
+* **qa:** accept the qa-json and mcp scope as flags ([e8c1c41](https://github.com/fxckcode/tracecage/commit/e8c1c41abaae36081f7b2246e348df4336b64a28)), closes [#88](https://github.com/fxckcode/tracecage/issues/88)
+* **qa:** negative, count and tools/list checks, and data passed between steps ([f1628e3](https://github.com/fxckcode/tracecage/commit/f1628e388e805c6a88f4a809ae458034bc1030ec)), closes [#85](https://github.com/fxckcode/tracecage/issues/85) [#86](https://github.com/fxckcode/tracecage/issues/86)
+* **qa:** test HTTP servers and act as several identities ([b220103](https://github.com/fxckcode/tracecage/commit/b2201035b29b381751387e5feea9d80d1e930e0c)), closes [#84](https://github.com/fxckcode/tracecage/issues/84) [#87](https://github.com/fxckcode/tracecage/issues/87)
+
+
+### Bug Fixes
+
+* **qa:** harden url validation, deep references and identity connect failures ([beb6670](https://github.com/fxckcode/tracecage/commit/beb6670906a9340249313b412acc894bf5666306))
+* **qa:** refuse identities on skill and plugin subjects ([a4218c5](https://github.com/fxckcode/tracecage/commit/a4218c574113df8c2e66f12a8d0574ff5259bf09))
+* **qa:** report failed scenarios as failures, and test HTTP servers and identities ([4abc45d](https://github.com/fxckcode/tracecage/commit/4abc45db657b6e6ea64a76dd714d5c895c10e052))
+* **qa:** store the verdict and scenario name, and fail on anything but pass ([90d5aec](https://github.com/fxckcode/tracecage/commit/90d5aec6a20300cf075911bb6e5e730122524797)), closes [#82](https://github.com/fxckcode/tracecage/issues/82) [#83](https://github.com/fxckcode/tracecage/issues/83)
+
 ## [0.1.2](https://github.com/fxckcode/tracecage/compare/v0.1.1...v0.1.2) (2026-12-28)
 
 
