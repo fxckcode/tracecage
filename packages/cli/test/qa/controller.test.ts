@@ -389,3 +389,18 @@ test.skipIf(!live)(
   },
   90000,
 );
+test("qa-json takes its scope as flags", () => {
+  const env = project();
+  const { TRACECAGE_QA_ROOT, TRACECAGE_QA_PROFILE, TRACECAGE_QA_TOOLS, ...rest } = env;
+  const flags = [
+    ["--root", TRACECAGE_QA_ROOT],
+    ["--profile", TRACECAGE_QA_PROFILE],
+    ["--tools", TRACECAGE_QA_TOOLS],
+  ].flat() as string[];
+  const result = Bun.spawnSync([process.execPath, cli, "qa-json", "--validate", ...flags], {
+    env: { ...rest, PATH: process.env.PATH, HOME: process.env.HOME },
+    stdin: Buffer.from(JSON.stringify({ scenario })),
+    timeout: 30000,
+  });
+  expect(JSON.parse(result.stdout.toString())).toMatchObject({ ok: true, calls: 3 });
+}, 30000);

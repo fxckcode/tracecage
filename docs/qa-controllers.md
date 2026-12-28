@@ -19,6 +19,18 @@ printf '%s' "$request" | "$cli" qa-json
 
 The JSON command reads one plan (64 KiB maximum), executes it in a fresh session and closes it. Validation previews the current snapshot. Execution plans again from disk. Use one MCP connection for approval tied to a specific snapshot. Check both `ok` and `report.verdict`.
 
+## Flags instead of environment variables
+
+`qa-json` and `mcp` take the same settings as flags, which win over the variables:
+
+```bash
+printf '%s' "$request" | tracecage qa-json --root . --profile default --tools version,set,get
+```
+
+`--root`, `--profile`, `--tools`, and for skill or plugin subjects `--agent`, `--kind`,
+`--artifact`, `--skill`, `--fixture` and `--marker`. `qa-json` exits 0 only when the verdict is
+`pass`.
+
 ## Connect one controller
 
 Use a trusted installed `tracecage` on PATH for the bundle. For bare MCP, replace the example command with the absolute path to the built CLI. Pass the three variables above in the server environment, using absolute paths. Review the named project's [profile](../fixtures/qa/tracecage.qa.yaml), including its command, preparation, image and file selection, before registering it. An empty tool list denies all target calls. Include only approved tools, including any writes. The target sees a disposable snapshot with networking disabled.
