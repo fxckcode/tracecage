@@ -153,10 +153,11 @@ async function open(as: string): Promise<Client> {
     recorderFor(config, server, (event) => send({ event })),
   );
   const client = new Client({ name: "tracecage-qa", version: "1" });
+  await client.connect(near, { timeout: timeoutMs });
+  // Set only now: an identity the server turns away must not end the whole session.
   client.onclose = () => {
     if (!closing) send({ closed: "the target closed the connection" });
   };
-  await client.connect(near, { timeout: timeoutMs });
   // The SDK client raises invalid params too, e.g. for a result that breaks its output schema.
   const receive = near.onmessage;
   near.onmessage = (message, extra) => {
@@ -171,6 +172,7 @@ function clientFor(as: string): Promise<Client> {
   if (!client) {
     client = open(as);
     clients.set(as, client);
+    client.catch(() => clients.delete(as));
   }
   return client;
 }

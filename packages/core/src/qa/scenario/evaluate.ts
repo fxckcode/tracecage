@@ -106,8 +106,9 @@ function resolve(value: unknown, outputs: Map<string, unknown>, missing: string[
       .filter((s) => reference === s || reference.startsWith(`${s}.`))
       .sort((a, b) => b.length - a.length)[0];
     let found = id === undefined ? undefined : outputs.get(id);
-    if (id !== undefined && reference !== id && !tooDeep(found)) {
-      found = select(found, reference.slice(id.length + 1));
+    if (id !== undefined && reference !== id) {
+      // Too deep to walk is as good as absent: never pass the whole output on instead.
+      found = tooDeep(found) ? undefined : select(found, reference.slice(id.length + 1));
     }
     if (found === undefined) missing.push(reference);
     return found;

@@ -481,6 +481,18 @@ describe("passing data between steps", () => {
     expect(calls).toEqual(["propose"]);
   });
 
+  test("output too deep to walk is not passed on whole", async () => {
+    let deep: unknown = { changeId: 1 };
+    for (let i = 0; i < 70; i++) deep = [deep];
+    const fake = fakeDriver({
+      propose: () => ({ structuredContent: deep }),
+      approve: () => ({}),
+    });
+    const result = await evaluateQaScenario(scenario("propose.0"), { driver: fake.driver });
+    expect(fake.calls).toEqual(["propose"]);
+    expect(result.verdict).toBe("inconclusive");
+  });
+
   test("only an earlier step can be referred to", async () => {
     const result = await evaluateQaScenario(scenario("approve.id"), { driver: tools().driver });
     expect(result.error).toContain("not an earlier step");

@@ -174,6 +174,8 @@ const qaProfileSchema = z
           .string()
           .url()
           .refine((value) => {
+            // Runs even after `.url()` failed, and must not throw then.
+            if (!URL.canParse(value)) return false;
             const { protocol, hostname } = new URL(value);
             return protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(hostname);
           }, "must be an http loopback URL: the sandbox has no network")
