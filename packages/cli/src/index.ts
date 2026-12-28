@@ -26,6 +26,18 @@ import { bridgeQa, serveQa } from "./qa/transport.js";
 import { authAgent, runAgent } from "./runner.js";
 import { SAMPLE_CONFIG, SAMPLE_SERVER } from "./sample-config.js";
 
+const QA_FLAGS = [
+  "root",
+  "profile",
+  "tools",
+  "agent",
+  "kind",
+  "artifact",
+  "skill",
+  "fixture",
+  "marker",
+].map((flag) => [flag, `TRACECAGE_QA_${flag.toUpperCase()}`] as const);
+
 export interface CreateProgramOptions {
   /** Environment used for tracecage state resolution; tests supply an isolated home. */
   env?: NodeJS.ProcessEnv;
@@ -205,27 +217,40 @@ export function createProgram(programOptions: CreateProgramOptions = {}): Comman
       },
     );
 
-  program
-    .command("mcp")
+  /** `qa-json` and `mcp` read TRACECAGE_QA_* variables; a flag replaces its variable. */
+  const scoped = (command: Command) => {
+    for (const [flag, variable] of QA_FLAGS) {
+      command.option(`--${flag} <value>`, `same as ${variable}`);
+    }
+    return command;
+  };
+  const scopeEnv = (options: Record<string, unknown>) => {
+    const env = { ...(programOptions.env ?? process.env) };
+    for (const [flag, variable] of QA_FLAGS) {
+      const value = options[flag];
+      if (typeof value === "string") env[variable] = value;
+    }
+    return env;
+  };
+  scoped(program.command("mcp"))
     .description("Serve scoped QA tools on stdio")
-    .action(async () => {
+    .action(async (options: Record<string, unknown>) => {
       try {
-        await serveQa(programOptions.env ?? process.env);
+        await serveQa(scopeEnv(options));
       } catch (error) {
         console.error(failure(error).code);
         process.exitCode = 1;
       }
     });
-  program
-    .command("qa-json")
+  scoped(program.command("qa-json"))
     .option("--validate", "Preview without starting Docker")
-    .description("Read a scoped QA plan from stdin")
-    .action(async (options: { validate?: boolean }) => {
-      const result = await bridgeQa(programOptions.env ?? process.env, !!options.validate).catch(
-        failure,
-      );
+    .description("Read a scoped QA plan from stdin; exits 1 unless the verdict is pass")
+    .action(async (options: { validate?: boolean } & Record<string, unknown>) => {
+      const result = await bridgeQa(scopeEnv(options), !!options.validate).catch(failure);
       console.log(JSON.stringify(result));
-      if (!result.ok) process.exitCode = 1;
+      // Anything but a pass fails the command, so that CI cannot go green on it.
+      const report = "report" in result ? (result.report as { verdict?: string }) : undefined;
+      if (!result.ok || (report && report.verdict !== "pass")) process.exitCode = 1;
     });
   program
     .command("qa")

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { linkSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadQaProfile, takeSnapshot } from "../src/index.js";
+import { loadQaConfig, loadQaProfile, takeSnapshot } from "../src/index.js";
 
 function project(files: Record<string, string> = {}, include = "[server.mjs, src]") {
   const root = mkdtempSync(join(tmpdir(), "tracecage-qa-"));
@@ -134,4 +134,13 @@ describe("takeSnapshot", () => {
     const root = project({ "src/big": "x".repeat(6 * 1024 * 1024) });
     expect(() => takeSnapshot(root, ["src"])).toThrow("too large");
   });
+});
+
+test("a malformed target url is a config error, not a crash", () => {
+  const root = mkdtempSync(join(tmpdir(), "tracecage-qa-url-"));
+  writeFileSync(
+    join(root, "tracecage.qa.yaml"),
+    'version: 1\nprofiles:\n  a:\n    include: [x]\n    target: { command: node, url: "not a url" }\n',
+  );
+  expect(() => loadQaConfig(root)).toThrow("Invalid config");
 });

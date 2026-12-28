@@ -9,9 +9,11 @@ import {
   type QaVerdict,
   judgeEvidence,
   judgeResponse,
+  outputValue,
+  select,
   tooDeep,
 } from "./checks.js";
-import { type QaScenario, type QaStep, qaScenarioSchema } from "./schema.js";
+import { type QaScenario, type QaStep, parseReference, qaScenarioSchema } from "./schema.js";
 
 const MAX_EVIDENCE_CHARS = 2048;
 /** Most severe first: an observed failure is never hidden by a later error. */
@@ -95,10 +97,35 @@ function scrub(value: unknown, path: string[], options: EvaluateQaOptions): unkn
   return node;
 }
 
-async function unsupportedTools(scenario: QaScenario, options: EvaluateQaOptions) {
-  if (scenario.steps.length === 0) return [];
-  const listed = await abortable(options.driver.listTools(), options.signal);
-  const discovered = new Set(listed.map((tool) => tool.name));
+/** Replace each `$from` with what that earlier step returned; `missing` if it did not. */
+function resolve(value: unknown, outputs: Map<string, unknown>, missing: string[]): unknown {
+  const reference = parseReference(value);
+  if (reference !== undefined) {
+    // The longest id wins, so that an id holding a dot is still found.
+    const id = [...outputs.keys()]
+      .filter((s) => reference === s || reference.startsWith(`${s}.`))
+      .sort((a, b) => b.length - a.length)[0];
+    let found = id === undefined ? undefined : outputs.get(id);
+    if (id !== undefined && reference !== id) {
+      // Too deep to walk is as good as absent: never pass the whole output on instead.
+      found = tooDeep(found) ? undefined : select(found, reference.slice(id.length + 1));
+    }
+    if (found === undefined) missing.push(reference);
+    return found;
+  }
+  if (Array.isArray(value)) return value.map((v) => resolve(v, outputs, missing));
+  if (value === null || typeof value !== "object") return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([k, v]) => [k, resolve(v, outputs, missing)]),
+  );
+}
+
+async function unsupportedTools(
+  scenario: QaScenario,
+  listed: string[],
+  options: EvaluateQaOptions,
+) {
+  const discovered = new Set(listed);
   return scenario.steps
     .map((s) => s.tool)
     .filter((tool) => !discovered.has(tool) || options.allowedTools?.includes(tool) === false);
@@ -131,8 +158,25 @@ export async function evaluateQaScenario(
   if (!parsed.success) return rejected(`invalid scenario: ${z.prettifyError(parsed.error)}`);
   const scenario = parsed.data;
   result.scenario = scenario.name;
+  /** Tool names by identity; "" is the target as configured. */
+  const tools = new Map<string, string[]>();
   try {
-    const unsupported = await unsupportedTools(scenario, options);
+    const users = [
+      ...scenario.steps.map((s) => s.as ?? ""),
+      ...scenario.checks.flatMap((c) => (c.type === "tools" ? [c.as ?? ""] : [])),
+    ];
+    for (const identity of new Set(users)) {
+      const listed = await abortable(
+        options.driver.listTools(identity || undefined),
+        options.signal,
+      );
+      tools.set(
+        identity,
+        listed.map((tool) => tool.name),
+      );
+    }
+    // Listed for anyone is enough: a step may assert that another identity is refused it.
+    const unsupported = await unsupportedTools(scenario, [...tools.values()].flat(), options);
     if (unsupported.length > 0) return rejected(`unsupported tools: ${unsupported.join(", ")}`);
   } catch (error) {
     return rejected(`tool discovery failed: ${message(error)}`);
@@ -159,13 +203,18 @@ export async function evaluateQaScenario(
   let broken = false;
   const calls: { name: string }[] = [];
 
+  const outputs = new Map<string, unknown>();
+  /** The arguments each step was sent, so that a benchmark repeats them. */
+  const sent = new Map<string, Record<string, unknown>>();
+
   const invoke = async (step: QaStep): Promise<QaCallResult> => {
     // A step that expects a rejection has to be able to send what the schema forbids.
     const expectsError = step.expect.some((check) => check.type === "error");
     const response = await abortable(
-      driver.callTool(step.tool, step.args, {
+      driver.callTool(step.tool, sent.get(step.id) ?? step.args, {
         signal,
         timeoutMs: step.timeoutMs,
+        ...(step.as === undefined ? {} : { identity: step.as }),
         ...(expectsError ? { validate: false } : {}),
       }),
       signal,
@@ -193,13 +242,25 @@ export async function evaluateQaScenario(
   };
 
   for (const step of scenario.steps) {
-    const response = broken ? undefined : await call(step);
+    const unresolved: string[] = [];
+    const args = resolve(step.args, outputs, unresolved) as Record<string, unknown>;
+    sent.set(step.id, args);
+    const skipped = unresolved.length > 0;
+    const response = broken || skipped ? undefined : await call(step);
+    if (response !== undefined && typeof response !== "string") {
+      outputs.set(step.id, outputValue(response));
+    }
     const expectsError = step.expect.some((check) => check.type === "error");
     for (const check of step.expect) {
       const path = "path" in check ? check.path?.split(".") : undefined;
       const judgement =
         response === undefined
-          ? unjudged("inconclusive", "not run after an execution error")
+          ? unjudged(
+              "inconclusive",
+              broken
+                ? "not run after an execution error"
+                : `no earlier output at "${unresolved.join('", "')}"`,
+            )
           : typeof response === "string"
             ? unjudged("execution_error", response)
             : judgeResponse(check, response, expectsError);
@@ -225,7 +286,10 @@ export async function evaluateQaScenario(
         ? unjudged("execution_error", failure)
         : broken
           ? unjudged("inconclusive", "the steps did not complete")
-          : judgeEvidence(check, evidence);
+          : judgeEvidence(check, {
+              ...evidence,
+              tools: check.type === "tools" ? tools.get(check.as ?? "") : undefined,
+            });
       add(null, check.type, judgement);
     }
   }

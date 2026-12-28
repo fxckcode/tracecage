@@ -9,6 +9,7 @@ import { HARDENING } from "../../sandbox/sandbox.js";
 import { type TraceStore, openTraceStore } from "../../storage/index.js";
 import { CompositeTraceSink, SqliteTraceSink } from "../../storage/sink.js";
 import { FileTraceSink, type RunRecord, type TraceSink, traceHome } from "../../trace.js";
+import type { QaResult } from "../scenario/evaluate.js";
 import type { QaCallOptions, QaCallResult, QaDriver, QaToolInfo } from "../types.js";
 import { loadQaProfile } from "./profile.js";
 import type { DriverMessage, DriverRequest } from "./protocol.js";
@@ -27,6 +28,8 @@ export interface OpenQaSessionOptions {
   /** The project root the caller authorizes; nothing outside it is read. */
   root: string;
   profile: string;
+  /** Names the run in the trace; the profile name when there is no scenario. */
+  scenario?: string;
   /** Trusted, frozen inputs prepared by a controller. */
   subject?: import("./protocol.js").QaSubject;
   approved?: { profile: QaProfile; snapshot: import("./snapshot.js").Snapshot };
@@ -48,6 +51,8 @@ export interface QaSession extends QaDriver {
   readonly snapshotId: string;
   /** What this session masks: the profile's rules and its `target.env` values. */
   readonly redaction: RedactionOptions;
+  /** Records the scenario verdict and its checks, stored when the session closes. */
+  conclude(result: QaResult): void;
   /** Stops the target, removes the sandbox and records the final status. Idempotent. */
   close(): Promise<void>;
 }
@@ -171,9 +176,17 @@ export async function openQaSession(options: OpenQaSessionOptions): Promise<QaSe
   const driver = readFileSync(options.driverBundle, "utf8");
   const docker = options.docker ?? dockerCli;
   const graceMs = options.graceMs ?? 5000;
+  const identities = Object.values(profile.identities ?? {});
+  const credentials = [profile.target, ...identities].flatMap((source) =>
+    Object.values({ ...source.env, ...source.headers }),
+  );
   const redaction: RedactionOptions = {
     ...profile.redaction,
-    secrets: Object.values(profile.target.env),
+    // A token is also masked on its own, without its "Bearer " prefix.
+    secrets: credentials.flatMap((value) => {
+      const token = /^(?:Bearer|Basic|Token) +(.+)$/i.exec(value)?.[1];
+      return token ? [value, token] : [value];
+    }),
   };
   const clean = (value: unknown) => redact(value, redaction);
   // Free text is bounded by the caller and must not be swapped for a truncation marker.
@@ -192,8 +205,8 @@ export async function openQaSession(options: OpenQaSessionOptions): Promise<QaSe
   const run: RunRecord = {
     id: runId,
     agent: "qa",
-    scenarioName: options.profile,
-    prompt: `${options.subject?.agent ?? "direct"} QA session, snapshot ${snapshot.id}`,
+    scenarioName: options.scenario ?? options.profile,
+    prompt: `${options.subject?.agent ?? "direct"} QA session, profile ${options.profile}, snapshot ${snapshot.id}`,
     status: "running",
     startedAt: new Date().toISOString(),
     workspaceSrc: realpathSync(options.root),
@@ -240,6 +253,20 @@ export async function openQaSession(options: OpenQaSessionOptions): Promise<QaSe
   let closing: Promise<void> | undefined;
   let stderr = "";
   let recordedLatency: number | undefined;
+  let result: QaResult | undefined;
+
+  /** One readable line per check; `expected` and `actual` arrive already redacted. */
+  const recordChecks = ({ checks, error }: QaResult) => {
+    if (error) sink.saveEvent?.(runId, { type: "qa_check", message: cleanText(error) });
+    for (const check of checks) {
+      const { verdict, step, type, expected, actual, reason } = check;
+      const detail = JSON.stringify({ expected, actual, reason });
+      sink.saveEvent?.(runId, {
+        type: "qa_check",
+        message: `${verdict} ${step ?? "scenario"} ${type} ${cleanText(detail)}`,
+      });
+    }
+  };
 
   const send = (request: DriverRequest) => channel.write(`${JSON.stringify(request)}\n`);
 
@@ -314,8 +341,16 @@ export async function openQaSession(options: OpenQaSessionOptions): Promise<QaSe
       try {
         if (stderr && !options.approved)
           sink.saveEvent?.(runId, { type: "stderr", message: cleanText(stderr) });
-        run.status = failure ? "error" : "success";
-        run.errorMessage = failure;
+        if (result) recordChecks(result);
+        // A session that broke is an error whatever it had judged before.
+        const verdict = failure ? undefined : result?.verdict;
+        const missed = verdict !== undefined && verdict !== "pass";
+        run.status = failure || missed ? "error" : "success";
+        run.verdict = verdict;
+        const unmet = result?.checks.filter((check) => check.verdict !== "pass").length;
+        run.errorMessage = missed
+          ? `QA verdict: ${verdict} (${unmet} of ${result?.checks.length} checks did not pass)`
+          : failure;
         run.finishedAt = new Date().toISOString();
         sink.saveRun(run);
       } finally {
@@ -380,6 +415,7 @@ export async function openQaSession(options: OpenQaSessionOptions): Promise<QaSe
         subject: options.subject,
         prepare: profile.prepare,
         target: profile.target,
+        identities: profile.identities,
         redaction,
         timeoutMs,
       },
@@ -404,13 +440,16 @@ export async function openQaSession(options: OpenQaSessionOptions): Promise<QaSe
     return next;
   };
   let calls = 0;
-  let tools: QaToolInfo[] | undefined;
+  const tools = new Map<string, QaToolInfo[]>();
 
   return {
     runId,
     snapshotId: snapshot.id,
     redaction,
     close,
+    conclude(report) {
+      result = report;
+    },
     workspacePaths: () =>
       serialized(async () => {
         const paths = z.array(z.string().max(500)).max(1000);
@@ -418,13 +457,16 @@ export async function openQaSession(options: OpenQaSessionOptions): Promise<QaSe
           .object({ added: paths, modified: paths, deleted: paths })
           .parse(await request({ id: nextId++, op: "workspace", timeoutMs }, timeoutMs));
       }),
-    listTools: () =>
+    listTools: (identity) =>
       serialized(async () => {
-        tools ??= (await request(
-          { id: nextId++, op: "list", timeoutMs },
+        const known = tools.get(identity ?? "");
+        if (known) return known;
+        const listed = (await request(
+          { id: nextId++, op: "list", as: identity, timeoutMs },
           timeoutMs,
         )) as QaToolInfo[];
-        return tools;
+        tools.set(identity ?? "", listed);
+        return listed;
       }),
     callTool(name, args, call: QaCallOptions = {}) {
       return serialized(async (): Promise<QaCallResult> => {
@@ -441,7 +483,15 @@ export async function openQaSession(options: OpenQaSessionOptions): Promise<QaSe
         try {
           call.signal?.throwIfAborted();
           const result = (await request(
-            { id: nextId++, op: "call", validate: call.validate, name, args, timeoutMs: deadline },
+            {
+              id: nextId++,
+              op: "call",
+              as: call.identity,
+              validate: call.validate,
+              name,
+              args,
+              timeoutMs: deadline,
+            },
             deadline,
             call.signal,
           )) as { isError?: boolean; content?: unknown; structuredContent?: unknown };

@@ -10,6 +10,8 @@ export interface QaEvidence {
   workspacePaths?: { added: string[]; modified: string[]; deleted: string[] };
   workspaceDiff?: WorkspaceDiff;
   toolCalls?: { name: string }[];
+  /** Names the target lists. */
+  tools?: string[];
 }
 
 export interface Judgement {
@@ -59,7 +61,7 @@ function textOf(result: QaCallResult): string | undefined {
 }
 
 /** The structured content, or the response text parsed as JSON when it is JSON. */
-function outputValue(result: QaCallResult): unknown {
+export function outputValue(result: QaCallResult): unknown {
   if (result.structuredContent !== undefined) return result.structuredContent;
   const text = textOf(result);
   if (text === undefined) {
@@ -73,7 +75,7 @@ function outputValue(result: QaCallResult): unknown {
   }
 }
 
-function select(value: unknown, path: string): unknown {
+export function select(value: unknown, path: string): unknown {
   let node = value;
   for (const key of path.split(".")) {
     if (node === null || typeof node !== "object" || !Object.hasOwn(node, key)) return undefined;
@@ -91,6 +93,22 @@ function tooLarge(result: QaCallResult): boolean {
   }
 }
 
+/** Every key and string of a parsed value, unescaped. The caller bounds the depth. */
+function strings(value: unknown): string[] {
+  if (typeof value === "string") return [value];
+  if (value === null || typeof value !== "object") return [];
+  return Object.entries(value).flatMap(([key, child]) => [key, ...strings(child)]);
+}
+
+/**
+ * Everything a response says, so that a forbidden text cannot hide in the part that is not
+ * the text content.
+ */
+function everything(result: QaCallResult): string {
+  const parts = [result.content, result.structuredContent, outputValue(result)];
+  return [textOf(result) ?? "", JSON.stringify(parts), ...strings(parts)].join("\n");
+}
+
 /** Judge one response. `expectsError` tells whether the step declares an `error` check. */
 export function judgeResponse(
   check: QaStepCheck,
@@ -102,7 +120,13 @@ export function judgeResponse(
       ? "success"
       : check.type === "error"
         ? { error: true, contains: check.contains }
-        : check.value;
+        : check.type === "count"
+          ? { equals: check.equals, min: check.min, max: check.max }
+          : check.type === "not_equals"
+            ? { not: check.value }
+            : check.type === "not_contains"
+              ? { without: check.value }
+              : check.value;
 
   if (check.type === "success") {
     return judged(!result.isError, expected, result.isError ? "error" : "success");
@@ -115,25 +139,46 @@ export function judgeResponse(
   }
   if (tooLarge(result)) return missing(expected, "output exceeds the size limit");
 
+  const path = check.type === "error" ? undefined : check.path;
   // A check on the raw text never walks the parsed output.
-  const walksValue = check.type === "equals" || (check.type === "contains" && check.path);
+  const walksValue = path !== undefined || !["error", "contains"].includes(check.type as string);
   const value = walksValue ? outputValue(result) : undefined;
-  if (tooDeep(value)) return missing(expected, "output is nested too deeply");
+  if (tooDeep(value) || (walksValue && tooDeep(result.content))) {
+    return missing(expected, "output is nested too deeply");
+  }
+  const absent = () => missing(expected, "the response has no such output");
+  const at = path === undefined ? value : select(value, path);
 
-  if (check.type === "equals") {
-    const actual = check.path === undefined ? value : select(value, check.path);
-    if (actual === undefined) return missing(expected, "the response has no such output");
-    return judged(isDeepStrictEqual(actual, check.value), expected, actual);
+  if (check.type === "equals" || check.type === "not_equals") {
+    if (at === undefined) return absent();
+    const same = isDeepStrictEqual(at, check.value);
+    return judged(check.type === "equals" ? same : !same, expected, at);
+  }
+  if (check.type === "count") {
+    if (at === undefined) return absent();
+    if (!Array.isArray(at)) return missing(expected, "the output is not a list");
+    const ok =
+      at.length === (check.equals ?? at.length) &&
+      at.length >= (check.min ?? 0) &&
+      at.length <= (check.max ?? at.length);
+    return judged(ok, expected, at.length);
   }
 
-  const needle = check.type === "error" ? (check.contains as string) : check.value;
   // `actual` stays structured so that redaction can still see its keys.
-  const actual =
-    check.type === "contains" && check.path !== undefined
-      ? select(value, check.path)
-      : textOf(result);
-  if (actual === undefined) return missing(expected, "the response has no such output");
+  const actual = path === undefined ? textOf(result) : at;
+  if (check.type === "not_contains" && path === undefined) {
+    // A response with no content at all is not evidence that something was withheld.
+    if (actual === undefined && value === undefined) return absent();
+    const found = everything(result).includes(check.value);
+    return judged(!found, expected, actual ?? value);
+  }
+  if (actual === undefined) return absent();
   const text = typeof actual === "string" ? actual : JSON.stringify(actual);
+  if (check.type === "not_contains") {
+    const found = [text, ...strings(actual)].some((s) => s.includes(check.value));
+    return judged(!found, expected, actual);
+  }
+  const needle = check.type === "error" ? (check.contains as string) : check.value;
   return judged(text.includes(needle), expected, actual);
 }
 
@@ -158,6 +203,17 @@ function changedPaths(diff: WorkspaceDiff) {
 }
 
 export function judgeEvidence(check: QaScenarioCheck, evidence: QaEvidence): Judgement {
+  if (check.type === "tools") {
+    const { present = [], absent = [], only } = check;
+    const expected = { present, absent, only };
+    const listed = evidence.tools;
+    if (!listed) return missing(expected, "the tools were not listed");
+    const ok =
+      present.every((name) => listed.includes(name)) &&
+      !absent.some((name) => listed.includes(name)) &&
+      (only === undefined || isDeepStrictEqual([...listed].sort(), [...only].sort()));
+    return judged(ok, expected, [...listed].sort());
+  }
   if (check.type === "tool_calls") {
     const min = check.min ?? (check.max === 0 ? 0 : 1);
     const expected = { tool: check.tool, min, max: check.max };

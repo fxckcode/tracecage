@@ -23,10 +23,12 @@ export interface QaCallOptions {
   validate?: boolean;
   signal?: AbortSignal;
   timeoutMs?: number;
+  /** An identity of the profile; the target as configured when absent. */
+  identity?: string;
 }
 
 export interface QaDriver {
-  listTools(): Promise<QaToolInfo[]>;
+  listTools(identity?: string): Promise<QaToolInfo[]>;
   callTool(
     name: string,
     args: Record<string, unknown>,

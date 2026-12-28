@@ -2,6 +2,7 @@
  * JSON lines exchanged over the container's attached stdin and stdout between the trusted
  * host session and the in-container driver. Everything the driver sends is untrusted.
  */
+import type { QaProfile } from "../../config.js";
 import type { RedactionOptions } from "../../redact.js";
 import type { SnapshotFile } from "./snapshot.js";
 
@@ -21,15 +22,17 @@ export type DriverRequest =
       subject?: QaSubject;
       files: SnapshotFile[];
       prepare?: string[];
-      target: { command: string; args: string[]; env: Record<string, string> };
+      target: QaProfile["target"];
+      identities?: QaProfile["identities"];
       redaction: RedactionOptions;
       timeoutMs: number;
     }
   | { id: number; op: "workspace"; timeoutMs: number }
-  | { id: number; op: "list"; timeoutMs: number }
+  | { id: number; op: "list"; as?: string; timeoutMs: number }
   | {
       id: number;
       op: "call";
+      as?: string;
       validate?: boolean;
       name: string;
       args: Record<string, unknown>;

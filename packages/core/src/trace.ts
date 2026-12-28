@@ -20,6 +20,8 @@ export interface RunRecord {
   workspaceSrc: string;
   /** Reason recorded when status is "error" (e.g. a failed batch member). */
   errorMessage?: string;
+  /** Set by a QA scenario; a failed verdict is not a failure of the sandbox. */
+  verdict?: string;
 }
 
 export interface McpInvocation {

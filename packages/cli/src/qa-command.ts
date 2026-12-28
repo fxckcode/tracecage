@@ -57,7 +57,10 @@ export async function runQa(options: QaCommandOptions) {
     const results = [];
     let failed = false;
     for (const step of input.steps) {
-      const result = await session.callTool(step.tool, step.args, { timeoutMs: step.timeout_ms });
+      const result = await session.callTool(step.tool, step.args, {
+        timeoutMs: step.timeout_ms,
+        identity: step.as,
+      });
       results.push({ tool: step.tool, ...result });
       failed ||= result.protocolError !== undefined;
     }

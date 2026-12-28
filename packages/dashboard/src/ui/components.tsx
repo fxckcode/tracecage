@@ -68,12 +68,17 @@ export function StatusText({
   run,
   short = false,
 }: {
-  run: Pick<Run, "status" | "errorClass">;
+  run: Pick<Run, "status" | "errorClass"> & { errorMessage?: string | null };
   short?: boolean;
 }) {
   const { label, tone } = statusBadge(run);
   return (
-    <span className={`status status-${tone}`}>{(short && SHORT_LABELS[run.status]) || label}</span>
+    <span className={`status status-${tone}`}>
+      {(short &&
+        (label.startsWith("Error") || run.status === "no_mcp_called") &&
+        SHORT_LABELS[run.status]) ||
+        label}
+    </span>
   );
 }
 

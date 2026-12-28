@@ -41,6 +41,9 @@ A read-only validator that must accept a string and reject anything else:
 | `checks` | Checks on what happened as a whole |
 | `benchmark` | Optional timing of one step |
 
+`qa-json` exits 0 only when the verdict is `pass`. The verdict and every check are stored in the
+trace under the scenario name, and a run that did not pass never reads as a success.
+
 A scenario needs at least one step or check. Unknown fields and check types are rejected.
 Before any call, every step tool must be listed by the target and, when the caller passes
 `allowedTools`, be in that list. The evaluator does not validate arguments itself. A step that
@@ -55,6 +58,11 @@ Step checks (`expect`):
 | `{ "type": "error", "contains"? }` | The tool reported `isError`, with that text if given |
 | `{ "type": "equals", "path"?, "value" }` | The output, or the value at the dot path, equals `value` |
 | `{ "type": "contains", "path"?, "value" }` | The output text, or the value at the dot path, contains `value` |
+| `{ "type": "not_equals", "path"?, "value" }` | The output, or the value at the dot path, is not `value` |
+| `{ "type": "not_contains", "path"?, "value" }` | `value` is nowhere in the response (text, structured content and keys), or at the dot path |
+| `{ "type": "count", "path"?, "equals"?, "min"?, "max"? }` | The list has that many items; at least one limit is required |
+
+A negative check on a path that does not exist is `inconclusive`, never a pass.
 
 The output is `structuredContent`, or else the text content parsed as JSON when possible.
 
@@ -65,9 +73,23 @@ Scenario checks (`checks`):
 | `{ "type": "tool_calls", "tool", "min"?, "max"? }` | The call count is in range. `min` defaults to 1, or 0 when `max` is 0 |
 | `{ "type": "workspace", "added"?, "modified"?, "deleted"? }` | Exactly those paths changed. An omitted list means none |
 
+| `{ "type": "tools", "present"?, "absent"?, "only"? }` | `tools/list` has all of `present`, none of `absent`, and exactly `only` |
+
 Workspace checks use the `WorkspaceDiff` that the caller returns from `collectEvidence`, which
 runs once after the steps. The same callback can return `toolCalls` observed elsewhere, for
 example from an agent run; without them, the calls made by the steps are counted.
+
+## Passing data between steps
+
+An argument written as `{ "$from": "<step id>.<dot path>" }`, at any depth, is replaced by what
+that earlier step returned:
+
+```json
+{ "id": "approve", "tool": "approve", "args": { "id": { "$from": "propose.changeId" } },
+  "expect": [{ "type": "success" }] }
+```
+
+If the value is not there, the step is not run and its checks are `inconclusive`.
 
 ## Report
 

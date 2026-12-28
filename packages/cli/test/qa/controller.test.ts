@@ -177,6 +177,17 @@ test("agent policy rejects unsupported bundles and missing invocation markers be
     "invalid_skill_or_marker",
   );
 });
+test("a skill or plugin subject refuses to act as an identity", async () => {
+  const plan = new Controller(scope(subject("claude", false))).invoke("qa_plan", {
+    scenario: {
+      version: 1,
+      name: "identity",
+      objective: "never applied silently",
+      checks: [{ type: "tools", as: "guest", present: ["observe"] }],
+    },
+  });
+  await expect(plan).rejects.toThrow("invalid_request");
+});
 for (const [agent, plugin] of [
   ["claude", false],
   ["claude", true],
@@ -371,3 +382,36 @@ test.skipIf(!live)(
   },
   30000,
 );
+test.skipIf(!live)(
+  "qa-json exits 1 when the scenario fails",
+  () => {
+    const env = project();
+    const failing = {
+      ...scenario,
+      steps: [{ id: "read", tool: "get", expect: [{ type: "equals", value: "never written" }] }],
+    };
+    const result = Bun.spawnSync([process.execPath, cli, "qa-json"], {
+      env: { ...env, PATH: process.env.PATH, HOME: process.env.HOME },
+      stdin: Buffer.from(JSON.stringify({ scenario: failing })),
+      timeout: 60000,
+    });
+    expect(JSON.parse(result.stdout.toString()).report.verdict).toBe("fail");
+    expect(result.exitCode).toBe(1);
+  },
+  90000,
+);
+test("qa-json takes its scope as flags", () => {
+  const env = project();
+  const { TRACECAGE_QA_ROOT, TRACECAGE_QA_PROFILE, TRACECAGE_QA_TOOLS, ...rest } = env;
+  const flags = [
+    ["--root", TRACECAGE_QA_ROOT],
+    ["--profile", TRACECAGE_QA_PROFILE],
+    ["--tools", TRACECAGE_QA_TOOLS],
+  ].flat() as string[];
+  const result = Bun.spawnSync([process.execPath, cli, "qa-json", "--validate", ...flags], {
+    env: { ...rest, PATH: process.env.PATH, HOME: process.env.HOME },
+    stdin: Buffer.from(JSON.stringify({ scenario })),
+    timeout: 30000,
+  });
+  expect(JSON.parse(result.stdout.toString())).toMatchObject({ ok: true, calls: 3 });
+}, 30000);

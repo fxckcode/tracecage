@@ -53,7 +53,7 @@ export class SqliteTraceSink implements TraceSink {
       this.store.finishRun(run.id, {
         status: run.status,
         exitCode: run.exitCode,
-        errorClass: run.status === "error" ? "container" : undefined,
+        errorClass: run.status === "error" && !run.verdict ? "container" : undefined,
         errorMessage:
           run.status === "error"
             ? (run.errorMessage ?? `run exited ${run.exitCode ?? "unknown"}`)
