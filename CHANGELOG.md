@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.2](https://github.com/fxckcode/tracecage/compare/v0.1.1...v0.1.2) (2026-12-28)
+
+
+### Bug Fixes
+
+* **cli:** make tracecage init write a runnable scenario ([a684ab0](https://github.com/fxckcode/tracecage/commit/a684ab0510722836fddeb8e8361dbb4f6e1a29ce))
+* **cli:** make tracecage init write a runnable scenario ([102bc0e](https://github.com/fxckcode/tracecage/commit/102bc0e695e9d6737f1cee62fa0e69ae93650a66))
+
 ## [0.1.1](https://github.com/fxckcode/tracecage/compare/v0.1.0...v0.1.1) (2026-12-28)
 
 
