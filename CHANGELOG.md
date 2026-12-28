@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.1.1](https://github.com/fxckcode/tracecage/compare/v0.1.0...v0.1.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* **cli:** declare the bin path the way npm expects ([7d9daae](https://github.com/fxckcode/tracecage/commit/7d9daae239183b27cd491627af13f2ff1c997514))
+* **cli:** declare the bin path the way npm expects ([23a88d8](https://github.com/fxckcode/tracecage/commit/23a88d8f7caab633c8f274c9b45c82f7b6bc6d68))
+* **cli:** normalize the repository url for npm ([00c0ded](https://github.com/fxckcode/tracecage/commit/00c0ded4d8916a6139db97459cc639aedc618f6d))
+
 ## 0.1.0 (2026-12-28)
 
 
