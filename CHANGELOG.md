@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.3.0](https://github.com/fxckcode/tracecage/compare/v0.2.0...v0.3.0) (2026-12-29)
+
+
+### Features
+
+* **qa:** add outside-write, byte-size, schema-stability, env-leak checks and harden package runners ([b25f76f](https://github.com/fxckcode/tracecage/commit/b25f76fc62a9a9c69d071cfe87f24df2df50cf03))
+* **qa:** add outside-write, byte-size, schema-stability, env-leak checks and harden package runners ([ba6a7da](https://github.com/fxckcode/tracecage/commit/ba6a7da74a44d2d53fe9941b80eb81a2bbee9a92))
+
+
+### Bug Fixes
+
+* **qa:** accept uv name@version as an exact pin ([61282cc](https://github.com/fxckcode/tracecage/commit/61282cc2938409be4ec2d69d68ef0c01019d073e))
+* **qa:** close leak, outside-write, schema and package-runner gaps ([69a27b6](https://github.com/fxckcode/tracecage/commit/69a27b6c61b8492b73b58ffff93ef2afc6cb3314))
+* **qa:** search unescaped error data, bound it, and close runner detection gaps ([eb2007c](https://github.com/fxckcode/tracecage/commit/eb2007c2422ddf2d5d8e0315e961dcc94b9fbae9))
+
 ## [0.2.0](https://github.com/fxckcode/tracecage/compare/v0.1.2...v0.2.0) (2026-12-28)
 
 

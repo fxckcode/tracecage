@@ -1,6 +1,6 @@
 {
   "name": "tracecage",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Local Docker QA lab for testing MCPs, skills, and plugins across CLI agents",
   "type": "module",
   "license": "MIT",
