@@ -732,3 +732,54 @@ describe("outside_writes check", () => {
     expect(missing.verdict).toBe("inconclusive");
   });
 });
+
+describe("leak, schema and size checks: cases that must not slip", () => {
+  test("a secret in a protocol error fails, although the reported error is redacted", async () => {
+    const result = await run(
+      oneStep([{ type: "no_env_leak" }]),
+      () => ({
+        isError: true,
+        protocolError: "bad config: [REDACTED]",
+        rawError: "bad config: hunter2-token",
+      }),
+      { env: { API_KEY: "hunter2-token" } },
+    );
+    expect(result.checks[0]?.verdict).toBe("fail");
+    expect(JSON.stringify(result)).not.toContain("hunter2-token");
+  });
+
+  test("a secret shown only by a repeat call fails", async () => {
+    let calls = 0;
+    const result = await run(
+      oneStep([{ type: "stable_schema" }, { type: "no_env_leak" }]),
+      () => ({ content: text(calls++ ? "hunter2-token" : "ok") }),
+      { env: { API_KEY: "hunter2-token" } },
+    );
+    expect(result.verdict).toBe("fail");
+  });
+
+  test("an empty list keeps the schema, but does not hide a later change", async () => {
+    const verdict = async (lists: unknown[][]) => {
+      let calls = 0;
+      const check = oneStep([{ type: "stable_schema", repeats: lists.length - 1 }]);
+      const handler = () => ({ structuredContent: { items: lists[calls++] } });
+      return (await run(check, handler)).verdict;
+    };
+    expect(await verdict([[{ a: 1 }], []])).toBe("pass");
+    expect(await verdict([[], [{ a: 1 }], [{ a: "x" }]])).toBe("fail");
+  });
+
+  test("repeat calls are not counted by tool_calls", async () => {
+    const scenario = {
+      ...oneStep([{ type: "stable_schema", repeats: 3 }]),
+      checks: [{ type: "tool_calls", tool: "t", max: 1 }],
+    };
+    expect((await run(scenario, () => ({ content: text("ok") }))).verdict).toBe("pass");
+  });
+
+  test("an oversized value at a path fails instead of being left unjudged", async () => {
+    const check = oneStep([{ type: "max_bytes", path: "blob", limit: 10 }]);
+    const handler = () => ({ structuredContent: { blob: "x".repeat(300_000) } });
+    expect((await run(check, handler)).verdict).toBe("fail");
+  });
+});

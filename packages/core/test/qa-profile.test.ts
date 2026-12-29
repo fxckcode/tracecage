@@ -2,7 +2,12 @@ import { describe, expect, test } from "bun:test";
 import { linkSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadQaConfig, loadQaProfile, takeSnapshot } from "../src/index.js";
+import {
+  findUnpinnedPackageRunner,
+  loadQaConfig,
+  loadQaProfile,
+  takeSnapshot,
+} from "../src/index.js";
 
 function project(files: Record<string, string> = {}, include = "[server.mjs, src]") {
   const root = mkdtempSync(join(tmpdir(), "tracecage-qa-"));
@@ -201,4 +206,26 @@ profiles:
     });
     expect(loadQaProfile(root, "default").include).toEqual(["server.mjs"]);
   });
+});
+
+test("package runners are found behind launchers and leading flags", () => {
+  for (const [command, ...args] of [
+    ["bun", "x", "some-mcp"],
+    ["cmd", "/c", "npx", "some-mcp"],
+    ["npm", "--yes", "exec", "some-mcp"],
+    ["pnpm", "--silent", "dlx", "some-mcp"],
+    ["sh", "-c", "cd app && npx some-mcp"],
+    ["env", "A=1", "uvx", "some-mcp"],
+  ] as [string, ...string[]][]) {
+    expect(findUnpinnedPackageRunner(command, args)).toContain("some-mcp");
+  }
+  for (const [command, ...args] of [
+    ["cmd", "/c", "npx", "-y", "some-mcp@1.2.3"],
+    ["npx", "--no-install", "tsc"],
+    ["npx", "--no", "tsc"],
+    ["sh", "-c", "node build.mjs"],
+    ["pnpm", "run", "dlx"],
+  ] as [string, ...string[]][]) {
+    expect(findUnpinnedPackageRunner(command, args)).toBeUndefined();
+  }
 });

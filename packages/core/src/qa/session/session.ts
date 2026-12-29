@@ -307,9 +307,12 @@ export async function openQaSession(options: OpenQaSessionOptions): Promise<QaSe
     else if ("closed" in message) failure ??= String(clean(message.closed));
     else if (message.ok) pending.get(message.id)?.resolve(message.result);
     else
-      pending
-        .get(message.id)
-        ?.reject(Object.assign(new Error(String(message.error)), { kind: message.kind }));
+      pending.get(message.id)?.reject(
+        Object.assign(new Error(String(message.error)), {
+          kind: message.kind,
+          detail: message.detail,
+        }),
+      );
   };
 
   const readOutput = async () => {
@@ -423,7 +426,10 @@ export async function openQaSession(options: OpenQaSessionOptions): Promise<QaSe
         id: nextId++,
         op: "init",
         files: snapshot.files,
-        outsideDirs: options.subject ? undefined : ["/tmp", "/home/node"],
+        // Every writable mount of the sandbox except the workspace.
+        outsideDirs: options.subject
+          ? undefined
+          : ["/tmp", "/home/node", "/dev/shm", "/dev/mqueue"],
         subject: options.subject,
         prepare: profile.prepare,
         target: profile.target,
@@ -529,6 +535,7 @@ export async function openQaSession(options: OpenQaSessionOptions): Promise<QaSe
             content: [],
             errorKind: (error as { kind?: QaCallResult["errorKind"] }).kind ?? "execution",
             protocolError: failure ?? String(clean((error as Error).message)),
+            rawError: String((error as { detail?: string }).detail ?? (error as Error).message),
             latencyMs: latency(),
           };
         }

@@ -177,7 +177,7 @@ profiles:
       docker: sandbox.docker,
       attach,
     });
-    expect(initReq?.outsideDirs).toEqual(["/tmp", "/home/node"]);
+    expect(initReq?.outsideDirs).toEqual(["/tmp", "/home/node", "/dev/shm", "/dev/mqueue"]);
     expect(session.env).toEqual({
       API_KEY: ["target-secret", "admin-secret"],
       ROLE: ["admin"],

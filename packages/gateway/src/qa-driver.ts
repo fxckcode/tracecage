@@ -32,7 +32,9 @@ const run = promisify(execFile);
 const send = (message: DriverMessage) => process.stdout.write(`${JSON.stringify(message)}\n`);
 const running = new Map<number, AbortController>();
 /** Marks an error object the target itself sent, which nothing it sends can imitate. */
-const fromServer = {};
+class FromServer {
+  constructor(readonly data: unknown) {}
+}
 /** One connection per identity; "" is the target as configured. */
 const clients = new Map<string, Promise<Client>>();
 let setup: Extract<DriverRequest, { op: "init" }> | undefined;
@@ -222,7 +224,8 @@ async function open(as: string): Promise<Client> {
   // The SDK client raises invalid params too, e.g. for a result that breaks its output schema.
   const receive = near.onmessage;
   near.onmessage = (message, extra) => {
-    if ("error" in message && message.error.code === -32602) message.error.data = fromServer;
+    if ("error" in message && message.error.code === -32602)
+      message.error.data = new FromServer(message.error.data);
     receive?.(message, extra);
   };
   return client;
@@ -288,6 +291,13 @@ async function handle(request: DriverRequest): Promise<unknown> {
   }
 }
 
+/** Everything an error says, including the data the target attached to it. */
+function detailOf(error: Error): string {
+  let data = error instanceof McpError ? error.data : undefined;
+  if (data instanceof FromServer) data = data.data;
+  return data === undefined ? error.message : `${error.message}\n${JSON.stringify(data)}`;
+}
+
 const lines = createInterface({ input: process.stdin });
 lines.on("line", (line) => {
   const request = JSON.parse(line) as DriverRequest;
@@ -298,7 +308,9 @@ lines.on("line", (line) => {
         id: request.id,
         ok: false,
         error: error.message,
-        kind: error instanceof McpError && error.data === fromServer ? "json_rpc" : error.kind,
+        detail: detailOf(error),
+        kind:
+          error instanceof McpError && error.data instanceof FromServer ? "json_rpc" : error.kind,
       }),
   );
 });

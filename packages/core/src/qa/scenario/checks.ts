@@ -139,6 +139,25 @@ export function schemaShape(value: unknown): unknown {
   return typeof value;
 }
 
+/** Equal shapes, where an empty list says nothing about its items and so matches any list. */
+function sameShape(a: unknown, b: unknown): boolean {
+  if (Array.isArray(a) && Array.isArray(b)) {
+    if (a.length === 0 || b.length === 0) return true;
+    const covers = (x: unknown[], y: unknown[]) => x.every((s) => y.some((t) => sameShape(s, t)));
+    return covers(a, b) && covers(b, a);
+  }
+  if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return a === b;
+  const keys = Object.keys(a);
+  return (
+    keys.length === Object.keys(b).length &&
+    keys.every(
+      (k) =>
+        Object.hasOwn(b, k) &&
+        sameShape((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]),
+    )
+  );
+}
+
 /** Compare the structural schema of a baseline response against one or more repeated calls. */
 export function judgeStableSchema(
   check: Extract<QaStepCheck, { type: "stable_schema" }>,
@@ -172,11 +191,13 @@ export function judgeStableSchema(
     return missing(null, "the response has no such output");
   }
   const first = shapes[0];
+  // Every pair, not only against the first: an empty first list would hide later differences.
   for (let i = 1; i < shapes.length; i++) {
-    if (!isDeepStrictEqual(first, shapes[i])) {
+    for (let k = 0; k < i; k++) {
+      if (sameShape(shapes[k], shapes[i])) continue;
       return {
         verdict: "fail",
-        expected: first ?? null,
+        expected: shapes[k] ?? null,
         actual: shapes[i] ?? null,
         reason: `schema changed on repeat call ${i}`,
       };
@@ -212,7 +233,7 @@ function safeStringify(value: unknown): string {
 function leakHaystack(result: QaCallResult): string {
   if (!tooLarge(result) && !tooDeep(result.content) && !tooDeep(result.structuredContent)) {
     try {
-      return everything(result);
+      return `${everything(result)}\n${result.rawError ?? ""}`;
     } catch {
       // Fall through to the safe assembly below.
     }
@@ -221,6 +242,7 @@ function leakHaystack(result: QaCallResult): string {
     textOf(result) ?? "",
     safeStringify(result.content),
     safeStringify(result.structuredContent),
+    result.rawError ?? "",
   ].join("\n");
 }
 
@@ -320,6 +342,15 @@ export function judgeResponse(
       if (bytes === undefined) return missing(expected, "response size could not be measured");
       return judged(bytes <= check.limit, expected, bytes);
     }
+    // Measured before the size guard: an oversized value has to fail, not be left unjudged.
+    const value = outputValue(result);
+    if (tooDeep(value) || tooDeep(result.content)) {
+      return missing(expected, "output is nested too deeply");
+    }
+    const at = select(value, check.path);
+    if (at === undefined) return missing(expected, "the response has no such output");
+    const bytes = Buffer.byteLength(typeof at === "string" ? at : JSON.stringify(at), "utf8");
+    return judged(bytes <= check.limit, expected, bytes);
   }
 
   const expected =
@@ -329,13 +360,11 @@ export function judgeResponse(
         ? { error: true, contains: check.contains }
         : check.type === "count"
           ? { equals: check.equals, min: check.min, max: check.max }
-          : check.type === "max_bytes"
-            ? { maxBytes: check.limit }
-            : check.type === "not_equals"
-              ? { not: check.value }
-              : check.type === "not_contains"
-                ? { without: check.value }
-                : check.value;
+          : check.type === "not_equals"
+            ? { not: check.value }
+            : check.type === "not_contains"
+              ? { without: check.value }
+              : check.value;
 
   if (check.type === "success") {
     return judged(!result.isError, expected, result.isError ? "error" : "success");
@@ -358,14 +387,6 @@ export function judgeResponse(
   const absent = () => missing(expected, "the response has no such output");
   const at = path === undefined ? value : select(value, path);
 
-  if (check.type === "max_bytes") {
-    if (at === undefined) return absent();
-    const bytes =
-      typeof at === "string"
-        ? Buffer.byteLength(at, "utf8")
-        : Buffer.byteLength(JSON.stringify(at), "utf8");
-    return judged(bytes <= check.limit, expected, bytes);
-  }
   if (check.type === "equals" || check.type === "not_equals") {
     if (at === undefined) return absent();
     const same = isDeepStrictEqual(at, check.value);

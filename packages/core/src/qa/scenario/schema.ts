@@ -38,7 +38,8 @@ const stepCheck = z.discriminatedUnion("type", [
       .number()
       .int()
       .min(0)
-      .max(16 * 1024 * 1024),
+      // A response line over 1 MiB ends the session, so a larger ceiling could not be judged.
+      .max(1024 * 1024),
   }),
   /** Repeat the identical call and assert the response keeps the same structural schema. */
   z.strictObject({

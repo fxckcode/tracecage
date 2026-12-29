@@ -171,6 +171,11 @@ const NPM_RUNNER_VALUE_FLAGS = new Set([
   "-w",
   "--workspace",
   "--shell",
+  "-C",
+  "--dir",
+  "-F",
+  "--filter",
+  "--cwd",
 ]);
 const NPM_RUNNER_BOOL_FLAGS = new Set([
   "-n",
@@ -218,17 +223,61 @@ function isPinnedPackageSpec(spec: string, style: "npm" | "uv"): boolean {
   return at > 0 && EXACT_SEMVER.test(spec.slice(at + 1));
 }
 
+const binName = (command: string) =>
+  command
+    .split(/[\\/]/)
+    .pop()
+    ?.toLowerCase()
+    .replace(/\.(cmd|exe|bat)$/i, "") ?? "";
+
+/** The command lines a launcher such as `cmd /c`, `sh -c` or `env` runs, if it is one. */
+function launched(bin: string, args: string[]): string[][] | undefined {
+  const words = (line: string) => line.trim().split(/\s+/).filter(Boolean);
+  if (bin === "cmd") {
+    const at = args.findIndex((a) => /^\/[ck]$/i.test(a));
+    return at < 0 ? [] : [args.slice(at + 1).flatMap(words)];
+  }
+  if (["sh", "bash", "dash", "zsh"].includes(bin)) {
+    const at = args.findIndex((a) => /^-[a-z]*c$/.test(a));
+    return at < 0 ? [] : (args[at + 1] ?? "").split(/&&|\|\||[;|\n]/).map(words);
+  }
+  if (bin === "env") {
+    const at = args.findIndex((a) => !a.startsWith("-") && !a.includes("="));
+    return at < 0 ? [] : [args.slice(at)];
+  }
+  return undefined;
+}
+
+/** Where `exec` or `dlx` sits, past any flags written before it. */
+function subcommand(args: string[]): number {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] as string;
+    if (NPM_RUNNER_VALUE_FLAGS.has(arg)) i++;
+    else if (!arg.startsWith("-")) return i;
+  }
+  return -1;
+}
+
 /**
- * Detects package-runner invocations (`npx`, `bunx`, `pnpx`, `npm exec`, `pnpm dlx`, `yarn dlx`,
- * `uvx`, `uv tool run`) that do not pin an exact version.
+ * Detects package-runner invocations (`npx`, `bunx`, `bun x`, `pnpx`, `npm exec`, `pnpm dlx`,
+ * `yarn dlx`, `uvx`, `uv tool run`), also behind `cmd /c`, `sh -c` or `env`, that do not pin an
+ * exact version. It reads the command line only: a script file that calls one is not seen.
  */
 export function findUnpinnedPackageRunner(command: string, args: string[]): string | undefined {
-  const bin =
-    command
-      .split(/[\\/]/)
-      .pop()
-      ?.toLowerCase()
-      .replace(/\.(cmd|exe|bat)$/i, "") ?? "";
+  const bin = binName(command);
+  const inner = launched(bin, args);
+  if (inner) {
+    for (const [first, ...rest] of inner) {
+      const found = first === undefined ? undefined : findUnpinnedPackageRunner(first, rest);
+      if (found) return found;
+    }
+    return undefined;
+  }
+
+  const at = subcommand(args);
+  const verb = args[at];
+  /** The arguments without the subcommand, so that flags written before it still count. */
+  const without = () => [...args.slice(0, at), ...args.slice(at + 1)];
 
   let runner: string;
   let runnerArgs: string[];
@@ -238,17 +287,17 @@ export function findUnpinnedPackageRunner(command: string, args: string[]): stri
     runner = bin;
     runnerArgs = args;
     style = "npm";
-  } else if (bin === "npm" && (args[0] === "exec" || args[0] === "x")) {
+  } else if (bin === "bun" && verb === "x") {
+    runner = "bun x";
+    runnerArgs = without();
+    style = "npm";
+  } else if (bin === "npm" && (verb === "exec" || verb === "x")) {
     runner = "npm exec";
-    runnerArgs = args.slice(1);
+    runnerArgs = without();
     style = "npm";
-  } else if (bin === "pnpm" && args[0] === "dlx") {
-    runner = "pnpm dlx";
-    runnerArgs = args.slice(1);
-    style = "npm";
-  } else if (bin === "yarn" && args[0] === "dlx") {
-    runner = "yarn dlx";
-    runnerArgs = args.slice(1);
+  } else if ((bin === "pnpm" || bin === "yarn") && verb === "dlx") {
+    runner = `${bin} dlx`;
+    runnerArgs = without();
     style = "npm";
   } else if (bin === "uvx") {
     runner = "uvx";
@@ -273,7 +322,7 @@ export function findUnpinnedPackageRunner(command: string, args: string[]): stri
       if (i + 1 < runnerArgs.length) positional = runnerArgs[i + 1];
       break;
     }
-    if (arg === "--no-install" || arg === "--offline") {
+    if (arg === "--no-install" || arg === "--no" || arg === "--offline") {
       noInstall = true;
       continue;
     }
@@ -414,7 +463,7 @@ const qaProfileSchema = z
     const unpinnedTarget = findUnpinnedPackageRunner(profile.target.command, profile.target.args);
     if (unpinnedTarget) {
       issue(
-        `${unpinnedTarget} pulls fresh code on every launch and is not allowed in QA profiles; pin an exact version in a prebuilt image or invoke a local entrypoint`,
+        `${unpinnedTarget} pulls fresh code on every launch and is not allowed in QA profiles; pin an exact version, or add --no-install to run one already in include or the image`,
       );
     }
     if (profile.prepare?.length) {
@@ -424,7 +473,7 @@ const qaProfileSchema = z
       );
       if (unpinnedPrepare) {
         issue(
-          `${unpinnedPrepare} pulls fresh code on every launch and is not allowed in QA profiles; pin an exact version in a prebuilt image or invoke a local entrypoint`,
+          `${unpinnedPrepare} pulls fresh code on every launch and is not allowed in QA profiles; pin an exact version, or add --no-install to run one already in include or the image`,
         );
       }
     }

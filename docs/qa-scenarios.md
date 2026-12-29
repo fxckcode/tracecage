@@ -67,11 +67,14 @@ Step checks (`expect`):
 
 A negative check on a path that does not exist is `inconclusive`, never a pass.
 
-`max_bytes` without a `path` is checked before the 256 KiB output guard so oversized responses
-`fail` instead of turning `inconclusive`. `stable_schema` repeat calls count toward the profile's
-`max_calls` limit. `no_env_leak` inspects the unredacted payload (even above 256 KiB) and reports
-only leaked variable names or generic labels (`"secret"`, `"credential_pattern"`), never the raw
-values.
+`max_bytes` is checked before the 256 KiB output guard, so an oversized response or value `fail`s
+instead of turning `inconclusive`; `limit` is at most 1 MiB, because a larger response ends the
+session. `stable_schema` repeat calls count toward the profile's `max_calls` limit but not toward
+`tool_calls`, and an empty list matches a list of any item shape. `no_env_leak` inspects the
+unredacted responses, repeats and protocol errors included, and reports only leaked variable names
+or generic labels (`"secret"`, `"credential_pattern"`), never the raw values. A value named in
+`vars` is searched however short it is, so naming one such as `true` can fail by coincidence.
+Encoded copies (base64 and the like) are not detected.
 
 The output is `structuredContent`, or else the text content parsed as JSON when possible.
 
@@ -81,7 +84,7 @@ Scenario checks (`checks`):
 | --- | --- |
 | `{ "type": "tool_calls", "tool", "min"?, "max"? }` | The call count is in range. `min` defaults to 1, or 0 when `max` is 0 |
 | `{ "type": "workspace", "added"?, "modified"?, "deleted"? }` | Exactly those paths changed. An omitted list means none |
-| `{ "type": "outside_writes", "allowed"? }` | Nothing unexpected changed outside the disposable workspace (QA sessions monitor `/tmp` and `/home/node`). `allowed` permits exact paths or `dir/` prefixes |
+| `{ "type": "outside_writes", "allowed"? }` | Nothing unexpected changed outside the disposable workspace (QA sessions monitor `/tmp`, `/home/node`, `/dev/shm` and `/dev/mqueue`, comparing the start and end state). `allowed` permits exact paths or `dir/` prefixes |
 | `{ "type": "tools", "present"?, "absent"?, "only"? }` | `tools/list` has all of `present`, none of `absent`, and exactly `only` |
 
 Workspace checks use the `WorkspaceDiff` that the caller returns from `collectEvidence`, which

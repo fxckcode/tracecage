@@ -44,7 +44,7 @@ export type DriverRequest =
 
 export type DriverMessage =
   | { id: number; ok: true; result?: unknown }
-  | { id: number; ok: false; error: string; kind?: "json_rpc" | "invalid_args" }
+  | { id: number; ok: false; error: string; detail?: string; kind?: "json_rpc" | "invalid_args" }
   /** A recorded MCP exchange. */
   | { event: unknown }
   /** The target went away; no further operation can succeed. */

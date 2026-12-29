@@ -235,11 +235,16 @@ export async function evaluateQaScenario(
     return response;
   };
 
-  const call = async (step: QaStep): Promise<QaCallResult | string> => {
+  /** The last response that failed below the tool level, still worth searching for leaks. */
+  let failed: QaCallResult | undefined;
+  /** Repeats of one step are not counted as calls, just as benchmark samples are not. */
+  const call = async (step: QaStep, counted = true): Promise<QaCallResult | string> => {
+    failed = undefined;
     if (signal?.aborted) return "cancelled";
-    calls.push({ name: step.tool });
+    if (counted) calls.push({ name: step.tool });
     try {
       const response = await invoke(step);
+      if (response.protocolError !== undefined) failed = response;
       return response.protocolError ?? response;
     } catch (error) {
       return signal?.aborted ? "cancelled" : message(error);
@@ -256,6 +261,7 @@ export async function evaluateQaScenario(
       0,
     );
     const response = broken || skipped ? undefined : await call(step);
+    const failures = response !== undefined && failed ? [failed] : [];
     if (response !== undefined && typeof response !== "string") {
       outputs.set(step.id, outputValue(response));
       stepResponses.set(step.id, response);
@@ -264,8 +270,9 @@ export async function evaluateQaScenario(
     let repeatError: string | undefined;
     if (neededRepeats > 0 && response !== undefined && typeof response !== "string") {
       for (let i = 0; i < neededRepeats; i++) {
-        const again = await call(step);
+        const again = await call(step, false);
         if (typeof again === "string") {
+          if (failed) failures.push(failed);
           repeatError = again;
           broken = true;
           break;
@@ -276,7 +283,7 @@ export async function evaluateQaScenario(
     const expectsError = step.expect.some((check) => check.type === "error");
     for (const check of step.expect) {
       const path = "path" in check ? check.path?.split(".") : undefined;
-      const judgement =
+      let judgement =
         response === undefined
           ? unjudged(
               "inconclusive",
@@ -291,6 +298,13 @@ export async function evaluateQaScenario(
                 ? unjudged("execution_error", repeatError)
                 : judgeStableSchema(check, response, repeats.slice(0, check.repeats), expectsError)
               : judgeResponse(check, response, expectsError, checkContext);
+      // A leak counts wherever it showed up: a repeat call or an error payload included.
+      if (check.type === "no_env_leak") {
+        const leak = [...failures, ...repeats]
+          .map((other) => judgeResponse(check, other, true, checkContext))
+          .find((other) => other.verdict === "fail");
+        if (leak) judgement = leak;
+      }
       add(step.id, check.type, judgement, path);
     }
     if (typeof response === "string") broken = true;
