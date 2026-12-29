@@ -19,6 +19,7 @@ import {
   type WorkspaceDiff,
   dockerCli,
   exportOtlp,
+  findUnpinnedPackageRunner,
   openTraceStore,
   redact,
   resolveBundleMounts,
@@ -237,6 +238,16 @@ export async function runAgent(
     (invocation) => sink.saveInvocation(run.id, invocation),
     warn,
   );
+
+  for (const server of config.mcp_servers) {
+    if (server.transport !== "stdio") continue;
+    const unpinned = findUnpinnedPackageRunner(server.command, server.args);
+    if (unpinned) {
+      warn(
+        `MCP server "${server.name}" uses ${unpinned}, which pulls fresh code on every launch; pin an exact version or bake it into the image`,
+      );
+    }
+  }
 
   try {
     const result = await runSandbox(

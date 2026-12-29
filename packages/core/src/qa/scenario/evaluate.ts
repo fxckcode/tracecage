@@ -9,6 +9,7 @@ import {
   type QaVerdict,
   judgeEvidence,
   judgeResponse,
+  judgeStableSchema,
   outputValue,
   select,
   tooDeep,
@@ -46,6 +47,8 @@ export interface EvaluateQaOptions {
   /** Policy: when set, steps may only call these tools. */
   allowedTools?: string[];
   redaction?: Pick<RedactionOptions, "keys" | "patterns" | "secrets">;
+  /** Target environment variables used by `no_env_leak` checks. */
+  env?: Record<string, string | string[]>;
   /** Called once, after the steps. */
   collectEvidence?: () => Promise<QaEvidence>;
   /** Clock in milliseconds, used only for throughput. */
@@ -203,7 +206,9 @@ export async function evaluateQaScenario(
   let broken = false;
   const calls: { name: string }[] = [];
 
+  const checkContext = { env: options.env, secrets: options.redaction?.secrets };
   const outputs = new Map<string, unknown>();
+  const stepResponses = new Map<string, QaCallResult>();
   /** The arguments each step was sent, so that a benchmark repeats them. */
   const sent = new Map<string, Record<string, unknown>>();
 
@@ -246,9 +251,27 @@ export async function evaluateQaScenario(
     const args = resolve(step.args, outputs, unresolved) as Record<string, unknown>;
     sent.set(step.id, args);
     const skipped = unresolved.length > 0;
+    const neededRepeats = step.expect.reduce(
+      (max, check) => (check.type === "stable_schema" ? Math.max(max, check.repeats) : max),
+      0,
+    );
     const response = broken || skipped ? undefined : await call(step);
     if (response !== undefined && typeof response !== "string") {
       outputs.set(step.id, outputValue(response));
+      stepResponses.set(step.id, response);
+    }
+    const repeats: QaCallResult[] = [];
+    let repeatError: string | undefined;
+    if (neededRepeats > 0 && response !== undefined && typeof response !== "string") {
+      for (let i = 0; i < neededRepeats; i++) {
+        const again = await call(step);
+        if (typeof again === "string") {
+          repeatError = again;
+          broken = true;
+          break;
+        }
+        repeats.push(again);
+      }
     }
     const expectsError = step.expect.some((check) => check.type === "error");
     for (const check of step.expect) {
@@ -263,7 +286,11 @@ export async function evaluateQaScenario(
             )
           : typeof response === "string"
             ? unjudged("execution_error", response)
-            : judgeResponse(check, response, expectsError);
+            : check.type === "stable_schema"
+              ? repeats.length < check.repeats && repeatError !== undefined
+                ? unjudged("execution_error", repeatError)
+                : judgeStableSchema(check, response, repeats.slice(0, check.repeats), expectsError)
+              : judgeResponse(check, response, expectsError, checkContext);
       add(step.id, check.type, judgement, path);
     }
     if (typeof response === "string") broken = true;
@@ -298,6 +325,7 @@ export async function evaluateQaScenario(
   if (benchmark) {
     const step = scenario.steps.find((s) => s.id === benchmark.step) as QaStep;
     const expectsError = step.expect.some((check) => check.type === "error");
+    const baselineResponse = stepResponses.get(step.id);
     const correct =
       !broken &&
       checks.every((c) => c.step !== step.id || c.verdict === "pass") &&
@@ -309,8 +337,12 @@ export async function evaluateQaScenario(
           now: options.now ?? (() => performance.now()),
           invoke: () => invoke(step),
           accept: (response) =>
-            step.expect.every(
-              (check) => judgeResponse(check, response, expectsError).verdict === "pass",
+            step.expect.every((check) =>
+              check.type === "stable_schema"
+                ? baselineResponse !== undefined &&
+                  judgeStableSchema(check, baselineResponse, [response], expectsError).verdict ===
+                    "pass"
+                : judgeResponse(check, response, expectsError, checkContext).verdict === "pass",
             ),
         })
       : skippedBenchmark(benchmark, "inconclusive", "the step did not pass, so it was not timed");

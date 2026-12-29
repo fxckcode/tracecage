@@ -64,8 +64,18 @@ redaction:
 - The host only reads the files named in the profile's `include`, once, and refuses paths outside
   the root, links, special files and oversize inputs. Nothing from the project runs on the host.
 - The container has no network, mounts, volumes, published ports or host environment. Its root
-  filesystem is read-only; writable paths are in memory. Memory, CPU, processes, lifetime, call
-  count, argument size and output are bounded. The only channel is the attached stdin and stdout.
+  filesystem is read-only; writable paths (`/workspace`, `/tmp`, `/home/node`) are in memory.
+  Memory, CPU, processes, lifetime, call count, argument size and output are bounded. The only
+  channel is the attached stdin and stdout. Helper containers used to seed and diff agent
+  workspaces also drop all capabilities with `no-new-privileges`, adding only the minimal file
+  capabilities needed (`CHOWN`, `FOWNER`, `DAC_OVERRIDE` for seeding; `DAC_OVERRIDE` for diffing).
+- Direct QA profiles reject unpinned package runners (`npx`, `bunx`, `pnpx`, `npm exec`,
+  `pnpm dlx`, `yarn dlx`, `uvx`, `uv tool run`) in `target` and `prepare` so a launch cannot
+  silently pull fresh code; pin an exact version in a prebuilt image or invoke a local entrypoint.
+  `tracecage run` warns when a stdio MCP server uses an unpinned package runner.
+- Scenarios can assert no unexpected writes outside `/workspace` (`outside_writes`, monitoring
+  `/tmp` and `/home/node` in direct QA sessions) and no env var or credential leaks in responses
+  and error payloads (`no_env_leak`, which reports only variable names/labels).
 - The only values sent in are the snapshot and the profile's `target.env`. Do not put real
   credentials there.
 - A session is removed when it closes. If the host process dies, the sandbox stops when its input

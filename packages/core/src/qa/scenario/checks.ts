@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { MIN_SECRET_LENGTH, SENSITIVE_VALUES } from "../../redact.js";
 import { type WorkspaceDiff, splitUnifiedDiff } from "../../sandbox/diff.js";
 import type { QaCallResult } from "../types.js";
 import type { QaScenarioCheck, QaStepCheck } from "./schema.js";
@@ -9,9 +10,15 @@ export type QaVerdict = "pass" | "fail" | "inconclusive" | "execution_error";
 export interface QaEvidence {
   workspacePaths?: { added: string[]; modified: string[]; deleted: string[] };
   workspaceDiff?: WorkspaceDiff;
+  outsideWrites?: { added: string[]; modified: string[]; deleted: string[] };
   toolCalls?: { name: string }[];
   /** Names the target lists. */
   tools?: string[];
+}
+
+export interface QaCheckContext {
+  env?: Record<string, string | string[]>;
+  secrets?: string[];
 }
 
 export interface Judgement {
@@ -23,6 +30,10 @@ export interface Judgement {
 
 const MAX_OUTPUT_CHARS = 256 * 1024;
 const MAX_DEPTH = 64;
+// Strip the global flag so `.test()` stays stateless across calls.
+const CREDENTIAL_PATTERNS = SENSITIVE_VALUES.map(
+  (pattern) => new RegExp(pattern.source, pattern.flags.replace("g", "")),
+);
 
 /** Iterative, so that hostile nesting cannot overflow the stack here or after this check. */
 export function tooDeep(value: unknown): boolean {
@@ -93,6 +104,87 @@ function tooLarge(result: QaCallResult): boolean {
   }
 }
 
+function responseBytes(result: QaCallResult): number | undefined {
+  try {
+    const payload =
+      result.structuredContent === undefined
+        ? { content: result.content }
+        : { content: result.content, structuredContent: result.structuredContent };
+    return Buffer.byteLength(JSON.stringify(payload), "utf8");
+  } catch {
+    return undefined;
+  }
+}
+
+/** Structural JSON shape of a value, ignoring concrete values, key order, and array lengths. */
+export function schemaShape(value: unknown): unknown {
+  if (value === null) return "null";
+  if (Array.isArray(value)) {
+    const unique = new Map<string, unknown>();
+    for (const item of value) {
+      const shape = schemaShape(item);
+      unique.set(JSON.stringify(shape), shape);
+    }
+    const items = [...unique.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return { type: "array", items: items.map(([, shape]) => shape) };
+  }
+  if (typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    const keys = Object.keys(record).sort();
+    return {
+      type: "object",
+      properties: Object.fromEntries(keys.map((key) => [key, schemaShape(record[key])])),
+    };
+  }
+  return typeof value;
+}
+
+/** Compare the structural schema of a baseline response against one or more repeated calls. */
+export function judgeStableSchema(
+  check: Extract<QaStepCheck, { type: "stable_schema" }>,
+  baseline: QaCallResult,
+  repeats: QaCallResult[],
+  expectsError: boolean,
+): Judgement {
+  if (baseline.isError && !expectsError) {
+    return { ...judged(false, null, "error"), reason: "the tool reported an error" };
+  }
+  const all = [baseline, ...repeats];
+  const shapes: unknown[] = [];
+  for (const response of all) {
+    if (tooLarge(response)) return missing(null, "output exceeds the size limit");
+    const value = outputValue(response);
+    if (tooDeep(value) || tooDeep(response.content)) {
+      return missing(null, "output is nested too deeply");
+    }
+    if (check.path === undefined) {
+      shapes.push({
+        isError: response.isError,
+        structured: response.structuredContent !== undefined,
+        output: schemaShape(value),
+      });
+    } else {
+      const at = select(value, check.path);
+      shapes.push(at === undefined ? undefined : schemaShape(at));
+    }
+  }
+  if (check.path !== undefined && shapes.every((shape) => shape === undefined)) {
+    return missing(null, "the response has no such output");
+  }
+  const first = shapes[0];
+  for (let i = 1; i < shapes.length; i++) {
+    if (!isDeepStrictEqual(first, shapes[i])) {
+      return {
+        verdict: "fail",
+        expected: first ?? null,
+        actual: shapes[i] ?? null,
+        reason: `schema changed on repeat call ${i}`,
+      };
+    }
+  }
+  return judged(true, first ?? null, first ?? null);
+}
+
 /** Every key and string of a parsed value, unescaped. The caller bounds the depth. */
 function strings(value: unknown): string[] {
   if (typeof value === "string") return [value];
@@ -109,12 +201,127 @@ function everything(result: QaCallResult): string {
   return [textOf(result) ?? "", JSON.stringify(parts), ...strings(parts)].join("\n");
 }
 
+function safeStringify(value: unknown): string {
+  try {
+    return JSON.stringify(value) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function leakHaystack(result: QaCallResult): string {
+  if (!tooLarge(result) && !tooDeep(result.content) && !tooDeep(result.structuredContent)) {
+    try {
+      return everything(result);
+    } catch {
+      // Fall through to the safe assembly below.
+    }
+  }
+  return [
+    textOf(result) ?? "",
+    safeStringify(result.content),
+    safeStringify(result.structuredContent),
+  ].join("\n");
+}
+
+function judgeNoEnvLeak(
+  check: Extract<QaStepCheck, { type: "no_env_leak" }>,
+  result: QaCallResult,
+  expectsError: boolean,
+  context?: QaCheckContext,
+): Judgement {
+  const expected = { noEnvLeak: check.vars ? [...check.vars] : "all" };
+  const envMap = new Map<string, string[]>();
+  for (const [name, value] of Object.entries(context?.env ?? {})) {
+    envMap.set(name, Array.isArray(value) ? value : [value]);
+  }
+  if (check.vars) {
+    for (const name of check.vars) {
+      const values = envMap.get(name);
+      if (!values || values.every((value) => value === "")) {
+        return missing(expected, `unknown env var "${name}"`);
+      }
+    }
+  }
+  const haystack = leakHaystack(result);
+  const leaked = new Set<string>();
+  if (check.vars) {
+    for (const name of check.vars) {
+      for (const value of envMap.get(name) ?? []) {
+        if (value !== "" && (haystack.includes(value) || haystack.includes(`${name}=${value}`))) {
+          leaked.add(name);
+        }
+      }
+    }
+  } else {
+    const matchedValues = new Set<string>();
+    for (const [name, values] of envMap) {
+      for (const value of values) {
+        if (value === "") continue;
+        if (
+          (value.length >= MIN_SECRET_LENGTH && haystack.includes(value)) ||
+          haystack.includes(`${name}=${value}`)
+        ) {
+          leaked.add(name);
+          matchedValues.add(value);
+        }
+      }
+    }
+    for (const secret of context?.secrets ?? []) {
+      if (
+        secret.length >= MIN_SECRET_LENGTH &&
+        !matchedValues.has(secret) &&
+        haystack.includes(secret)
+      ) {
+        leaked.add("secret");
+      }
+    }
+    for (const pattern of CREDENTIAL_PATTERNS) {
+      if (pattern.test(haystack)) {
+        leaked.add("credential_pattern");
+      }
+    }
+  }
+  if (leaked.size > 0) {
+    const names = [...leaked].sort();
+    return {
+      verdict: "fail",
+      expected,
+      actual: { leaked: names },
+      reason: `response leaked: ${names.join(", ")}`,
+    };
+  }
+  if (result.isError && !expectsError) {
+    return { ...judged(false, expected, "error"), reason: "the tool reported an error" };
+  }
+  return judged(true, expected, { leaked: [] });
+}
+
 /** Judge one response. `expectsError` tells whether the step declares an `error` check. */
 export function judgeResponse(
   check: QaStepCheck,
   result: QaCallResult,
   expectsError: boolean,
+  context?: QaCheckContext,
 ): Judgement {
+  if (check.type === "no_env_leak") {
+    return judgeNoEnvLeak(check, result, expectsError, context);
+  }
+  if (check.type === "stable_schema") {
+    return missing(null, "no repeat calls were executed");
+  }
+  if (check.type === "max_bytes") {
+    const expected = { maxBytes: check.limit };
+    if (result.isError && !expectsError) {
+      return { ...judged(false, expected, "error"), reason: "the tool reported an error" };
+    }
+    if (check.path === undefined) {
+      const bytes = responseBytes(result);
+      if (bytes === undefined) return missing(expected, "response size could not be measured");
+      return judged(bytes <= check.limit, expected, bytes);
+    }
+  }
+
   const expected =
     check.type === "success"
       ? "success"
@@ -122,11 +329,13 @@ export function judgeResponse(
         ? { error: true, contains: check.contains }
         : check.type === "count"
           ? { equals: check.equals, min: check.min, max: check.max }
-          : check.type === "not_equals"
-            ? { not: check.value }
-            : check.type === "not_contains"
-              ? { without: check.value }
-              : check.value;
+          : check.type === "max_bytes"
+            ? { maxBytes: check.limit }
+            : check.type === "not_equals"
+              ? { not: check.value }
+              : check.type === "not_contains"
+                ? { without: check.value }
+                : check.value;
 
   if (check.type === "success") {
     return judged(!result.isError, expected, result.isError ? "error" : "success");
@@ -149,6 +358,14 @@ export function judgeResponse(
   const absent = () => missing(expected, "the response has no such output");
   const at = path === undefined ? value : select(value, path);
 
+  if (check.type === "max_bytes") {
+    if (at === undefined) return absent();
+    const bytes =
+      typeof at === "string"
+        ? Buffer.byteLength(at, "utf8")
+        : Buffer.byteLength(JSON.stringify(at), "utf8");
+    return judged(bytes <= check.limit, expected, bytes);
+  }
   if (check.type === "equals" || check.type === "not_equals") {
     if (at === undefined) return absent();
     const same = isDeepStrictEqual(at, check.value);
@@ -202,7 +419,28 @@ function changedPaths(diff: WorkspaceDiff) {
   return changes;
 }
 
+function allowedPath(target: string, allowed: string[]): boolean {
+  return allowed.some(
+    (rule) =>
+      rule === target ||
+      (rule.endsWith("/") && (target.startsWith(rule) || target === rule.slice(0, -1))),
+  );
+}
+
 export function judgeEvidence(check: QaScenarioCheck, evidence: QaEvidence): Judgement {
+  if (check.type === "outside_writes") {
+    const expected = { allowed: [...check.allowed].sort() };
+    if (!evidence.outsideWrites) {
+      return missing(expected, "no outside-workspace evidence was supplied");
+    }
+    const unexpected = (paths: string[]) =>
+      paths.filter((file) => !allowedPath(file, check.allowed)).sort();
+    const added = unexpected(evidence.outsideWrites.added);
+    const modified = unexpected(evidence.outsideWrites.modified);
+    const deleted = unexpected(evidence.outsideWrites.deleted);
+    const ok = added.length === 0 && modified.length === 0 && deleted.length === 0;
+    return judged(ok, expected, { added, modified, deleted });
+  }
   if (check.type === "tools") {
     const { present = [], absent = [], only } = check;
     const expected = { present, absent, only };

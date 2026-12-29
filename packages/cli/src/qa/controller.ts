@@ -146,8 +146,19 @@ export class Controller {
     ];
     if (identities.some((as) => as !== undefined && !Object.hasOwn(profile.identities ?? {}, as)))
       throw new QaError("invalid_request");
+    const repeats = (scenario?.steps ?? []).reduce(
+      (sum, step) =>
+        sum +
+        step.expect.reduce(
+          (max, check) => (check.type === "stable_schema" ? Math.max(max, check.repeats) : max),
+          0,
+        ),
+      0,
+    );
     const calls =
-      (scenario?.steps.length ?? 0) + (benchmark ? benchmark.samples + benchmark.warmup : 0);
+      (scenario?.steps.length ?? 0) +
+      repeats +
+      (benchmark ? benchmark.samples + benchmark.warmup : 0);
     if (calls > profile.limits.max_calls) throw new QaError("budget_exceeded");
     const subject = this.policy.subject;
     const selection = approvedSnapshot(root, profile.include, subject?.fixture);
@@ -272,6 +283,8 @@ export class Controller {
       let invalid = false;
       let evidence: unknown;
       const subject = this.policy.subject;
+      const needsWorkspace = scenario.checks.some((c) => c.type === "workspace");
+      const needsOutside = scenario.checks.some((c) => c.type === "outside_writes");
       run.report = await evaluateQaScenario(scenario, {
         driver: {
           listTools: (identity) => target.listTools(identity),
@@ -287,11 +300,16 @@ export class Controller {
         },
         traceId: target.runId,
         redaction: target.redaction,
+        env: target.env,
         allowedTools,
         signal: run.abort.signal,
-        collectEvidence: scenario.checks.some((c) => c.type === "workspace")
-          ? async () => ({ workspacePaths: await target.workspacePaths() })
-          : undefined,
+        collectEvidence:
+          needsWorkspace || needsOutside
+            ? async () => ({
+                ...(needsWorkspace ? { workspacePaths: await target.workspacePaths() } : {}),
+                ...(needsOutside ? { outsideWrites: await target.outsideWrites() } : {}),
+              })
+            : undefined,
       });
       if (subject) {
         const observed = z

@@ -4,10 +4,17 @@ import { execFile, spawn } from "node:child_process";
  * starts the one target and drives it with the MCP SDK for as long as stdin stays open.
  */
 import { createHash } from "node:crypto";
-import { lstatSync, readFileSync, readdirSync } from "node:fs";
-import { mkdirSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  readlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { connect } from "node:net";
-import { dirname, resolve } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -32,6 +39,8 @@ let setup: Extract<DriverRequest, { op: "init" }> | undefined;
 let closing = false;
 const schemas = new Map<string, object>();
 let baseline: Map<string, string> | undefined;
+let outsideBaseline: Map<string, string> | undefined;
+let outsideDirs: string[] = [];
 
 // Only path changes cross the sandbox boundary, never file contents.
 function inventory() {
@@ -54,10 +63,7 @@ function inventory() {
   return files;
 }
 
-function changes() {
-  if (!baseline) throw new Error("workspace evidence unavailable");
-  const before = baseline;
-  const after = inventory();
+function diffInventory(before: Map<string, string>, after: Map<string, string>) {
   return {
     added: [...after.keys()].filter((path) => !before.has(path)),
     deleted: [...before.keys()].filter((path) => !after.has(path)),
@@ -65,6 +71,51 @@ function changes() {
       (path) => after.has(path) && after.get(path) !== before.get(path),
     ),
   };
+}
+
+function changes() {
+  if (!baseline) throw new Error("workspace evidence unavailable");
+  return diffInventory(baseline, inventory());
+}
+
+function inventoryOutside(dirs: string[]) {
+  const entries = new Map<string, string>();
+  const cwd = resolve(".");
+  const insideWorkspace = (full: string) => full === cwd || full.startsWith(`${cwd}${sep}`);
+  const posixPath = (full: string) => full.split(sep).join("/");
+
+  function visit(dir: string) {
+    const resolvedDir = resolve(dir);
+    if (insideWorkspace(resolvedDir) || !existsSync(resolvedDir)) return;
+    for (const name of readdirSync(resolvedDir)) {
+      const full = join(resolvedDir, name);
+      if (insideWorkspace(full)) continue;
+      if (entries.size >= 10000) throw new Error("too many outside files");
+      const key = posixPath(full);
+      const stat = lstatSync(full);
+      if (stat.isDirectory()) {
+        entries.set(key, `dir:${stat.mode}`);
+        visit(full);
+      } else if (stat.isFile()) {
+        entries.set(
+          key,
+          `file:${stat.mode}:${createHash("sha256").update(readFileSync(full)).digest("hex")}`,
+        );
+      } else if (stat.isSymbolicLink()) {
+        entries.set(key, `symlink:${readlinkSync(full)}`);
+      } else {
+        entries.set(key, `special:${stat.mode}`);
+      }
+    }
+  }
+
+  for (const dir of dirs) visit(dir);
+  return entries;
+}
+
+function outsideChanges() {
+  if (!outsideBaseline) return null;
+  return diffInventory(outsideBaseline, inventoryOutside(outsideDirs));
 }
 
 async function init(request: Extract<DriverRequest, { op: "init" }>): Promise<void> {
@@ -83,6 +134,16 @@ async function init(request: Extract<DriverRequest, { op: "init" }>): Promise<vo
     baseline = inventory();
   } catch {
     baseline = undefined;
+  }
+  outsideDirs = request.outsideDirs ?? [];
+  if (outsideDirs.length > 0) {
+    try {
+      outsideBaseline = inventoryOutside(outsideDirs);
+    } catch {
+      outsideBaseline = undefined;
+    }
+  } else {
+    outsideBaseline = undefined;
   }
   setup = request;
   if (request.target.url) await serve(request);
@@ -181,6 +242,7 @@ async function handle(request: DriverRequest): Promise<unknown> {
   if (request.op === "init") return init(request);
   if (request.op === "cancel") return running.get(request.target)?.abort();
   if (request.op === "workspace") return changes();
+  if (request.op === "outside") return outsideChanges();
   const abort = new AbortController();
   running.set(request.id, abort);
   const options = { timeout: request.timeoutMs, signal: abort.signal };

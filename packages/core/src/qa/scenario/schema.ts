@@ -30,6 +30,27 @@ const stepCheck = z.discriminatedUnion("type", [
       max: count.optional(),
     })
     .refine((c) => (c.equals ?? c.min ?? c.max) !== undefined, "needs equals, min or max"),
+  /** Ceiling on the UTF-8 byte size of the response (or the value at `path`). */
+  z.strictObject({
+    type: z.literal("max_bytes"),
+    path: path.optional(),
+    limit: z
+      .number()
+      .int()
+      .min(0)
+      .max(16 * 1024 * 1024),
+  }),
+  /** Repeat the identical call and assert the response keeps the same structural schema. */
+  z.strictObject({
+    type: z.literal("stable_schema"),
+    path: path.optional(),
+    repeats: z.number().int().min(1).max(10).default(1),
+  }),
+  /** Asserts that the response (including error payloads) does not leak env vars or credentials. */
+  z.strictObject({
+    type: z.literal("no_env_leak"),
+    vars: z.array(id).min(1).max(100).optional(),
+  }),
 ]);
 
 const scenarioCheck = z.discriminatedUnion("type", [
@@ -46,6 +67,11 @@ const scenarioCheck = z.discriminatedUnion("type", [
     added: z.array(path).max(1000).default([]),
     modified: z.array(path).max(1000).default([]),
     deleted: z.array(path).max(1000).default([]),
+  }),
+  /** Asserts no unexpected writes outside the disposable workspace; `allowed` permits exact paths or `dir/` prefixes. */
+  z.strictObject({
+    type: z.literal("outside_writes"),
+    allowed: z.array(path).max(1000).default([]),
   }),
   /** What `tools/list` exposes; `only` is the exact set. */
   z

@@ -10,6 +10,7 @@ export {
   loadConfig,
   traceCageConfigSchema,
   QA_CONFIG_FILE,
+  findUnpinnedPackageRunner,
   type QaProfile,
   type QaInput,
   qaInputSchema,

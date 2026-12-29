@@ -47,8 +47,11 @@ export interface OpenQaSessionOptions {
 
 export interface QaSession extends QaDriver {
   workspacePaths(): Promise<{ added: string[]; modified: string[]; deleted: string[] }>;
+  outsideWrites(): Promise<{ added: string[]; modified: string[]; deleted: string[] } | undefined>;
   readonly runId: string;
   readonly snapshotId: string;
+  /** Target and identity env var values keyed by variable name (used by `no_env_leak`). */
+  readonly env: Record<string, string[]>;
   /** What this session masks: the profile's rules and its `target.env` values. */
   readonly redaction: RedactionOptions;
   /** Records the scenario verdict and its checks, stored when the session closes. */
@@ -177,6 +180,14 @@ export async function openQaSession(options: OpenQaSessionOptions): Promise<QaSe
   const docker = options.docker ?? dockerCli;
   const graceMs = options.graceMs ?? 5000;
   const identities = Object.values(profile.identities ?? {});
+  const env: Record<string, string[]> = {};
+  for (const source of [profile.target, ...identities]) {
+    for (const [key, value] of Object.entries(source.env ?? {})) {
+      if (!env[key]) env[key] = [];
+      const list = env[key] as string[];
+      if (!list.includes(value)) list.push(value);
+    }
+  }
   const credentials = [profile.target, ...identities].flatMap((source) =>
     Object.values({ ...source.env, ...source.headers }),
   );
@@ -412,6 +423,7 @@ export async function openQaSession(options: OpenQaSessionOptions): Promise<QaSe
         id: nextId++,
         op: "init",
         files: snapshot.files,
+        outsideDirs: options.subject ? undefined : ["/tmp", "/home/node"],
         subject: options.subject,
         prepare: profile.prepare,
         target: profile.target,
@@ -445,6 +457,7 @@ export async function openQaSession(options: OpenQaSessionOptions): Promise<QaSe
   return {
     runId,
     snapshotId: snapshot.id,
+    env,
     redaction,
     close,
     conclude(report) {
@@ -456,6 +469,13 @@ export async function openQaSession(options: OpenQaSessionOptions): Promise<QaSe
         return z
           .object({ added: paths, modified: paths, deleted: paths })
           .parse(await request({ id: nextId++, op: "workspace", timeoutMs }, timeoutMs));
+      }),
+    outsideWrites: () =>
+      serialized(async () => {
+        const raw = await request({ id: nextId++, op: "outside", timeoutMs }, timeoutMs);
+        if (raw === null || raw === undefined) return undefined;
+        const paths = z.array(z.string().max(500)).max(1000);
+        return z.object({ added: paths, modified: paths, deleted: paths }).parse(raw);
       }),
     listTools: (identity) =>
       serialized(async () => {

@@ -132,6 +132,65 @@ describe("openQaSession", () => {
     expect(JSON.stringify(calls[0]?.args)).not.toContain("sk-abc");
   });
 
+  test("sends outsideDirs on init, exposes env, and queries outside writes", async () => {
+    const env = workspace();
+    writeFileSync(
+      join(env.root, "tracecage.qa.yaml"),
+      `version: 1
+profiles:
+  default:
+    target: { command: node, args: [server.mjs], env: { API_KEY: target-secret } }
+    identities:
+      admin: { env: { API_KEY: admin-secret, ROLE: admin } }
+    include: [server.mjs]
+`,
+    );
+    const seen: DriverRequest[] = [];
+    const sandbox = fakeSandbox((request, send) => {
+      seen.push(request);
+      if (request.op === "outside") {
+        send({
+          id: request.id,
+          ok: true,
+          result: { added: ["/tmp/drop.txt"], modified: [], deleted: [] },
+        });
+      }
+    });
+    let initReq: Extract<DriverRequest, { op: "init" }> | undefined;
+    const attach: Attach = (container) => {
+      const inner = sandbox.attach(container);
+      return {
+        ...inner,
+        write(data) {
+          const line = data.startsWith("driver") ? data.slice("driver".length) : data;
+          if (line) {
+            const parsed = JSON.parse(line) as DriverRequest;
+            if (parsed.op === "init") initReq = parsed;
+          }
+          inner.write(data);
+        },
+      };
+    };
+    const session = await openQaSession({
+      ...env,
+      profile: "default",
+      docker: sandbox.docker,
+      attach,
+    });
+    expect(initReq?.outsideDirs).toEqual(["/tmp", "/home/node"]);
+    expect(session.env).toEqual({
+      API_KEY: ["target-secret", "admin-secret"],
+      ROLE: ["admin"],
+    });
+    expect(await session.outsideWrites()).toEqual({
+      added: ["/tmp/drop.txt"],
+      modified: [],
+      deleted: [],
+    });
+    expect(seen.some((r) => r.op === "outside")).toBe(true);
+    await session.close();
+  });
+
   test("stores long target stderr as redacted text", async () => {
     const env = workspace();
     const sandbox = fakeSandbox();

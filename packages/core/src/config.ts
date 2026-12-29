@@ -159,6 +159,192 @@ export const QA_CONFIG_FILE = "tracecage.qa.yaml";
 const bounded = (fallback: number, max: number) =>
   z.number().int().positive().max(max).default(fallback);
 
+const EXACT_SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+const UV_EXACT_VERSION = /^[0-9A-Za-z._+-]+$/;
+const NPM_RUNNER_VALUE_FLAGS = new Set([
+  "-c",
+  "--call",
+  "--cache",
+  "--userconfig",
+  "--registry",
+  "--prefix",
+  "-w",
+  "--workspace",
+  "--shell",
+]);
+const NPM_RUNNER_BOOL_FLAGS = new Set([
+  "-n",
+  "-y",
+  "--yes",
+  "--no",
+  "-q",
+  "--quiet",
+  "--silent",
+  "--prefer-offline",
+  "--no-install",
+  "--offline",
+]);
+const UV_RUNNER_VALUE_FLAGS = new Set([
+  "-p",
+  "--python",
+  "--with",
+  "--index-url",
+  "--extra-index-url",
+  "--cache-dir",
+]);
+
+function isPinnedPackageSpec(spec: string, style: "npm" | "uv"): boolean {
+  if (
+    spec.startsWith("./") ||
+    spec.startsWith("../") ||
+    spec.startsWith("/") ||
+    spec.startsWith("file:")
+  ) {
+    return true;
+  }
+  if (style === "uv") {
+    const eq = spec.indexOf("==");
+    if (eq <= 0) return false;
+    const version = spec.slice(eq + 2).trim();
+    return version.length > 0 && !version.includes("*") && UV_EXACT_VERSION.test(version);
+  }
+  let at: number;
+  if (spec.startsWith("@")) {
+    const slash = spec.indexOf("/");
+    at = slash > 0 ? spec.indexOf("@", slash + 1) : -1;
+  } else {
+    at = spec.indexOf("@");
+  }
+  return at > 0 && EXACT_SEMVER.test(spec.slice(at + 1));
+}
+
+/**
+ * Detects package-runner invocations (`npx`, `bunx`, `pnpx`, `npm exec`, `pnpm dlx`, `yarn dlx`,
+ * `uvx`, `uv tool run`) that do not pin an exact version.
+ */
+export function findUnpinnedPackageRunner(command: string, args: string[]): string | undefined {
+  const bin =
+    command
+      .split(/[\\/]/)
+      .pop()
+      ?.toLowerCase()
+      .replace(/\.(cmd|exe|bat)$/i, "") ?? "";
+
+  let runner: string;
+  let runnerArgs: string[];
+  let style: "npm" | "uv";
+
+  if (bin === "npx" || bin === "bunx" || bin === "pnpx") {
+    runner = bin;
+    runnerArgs = args;
+    style = "npm";
+  } else if (bin === "npm" && (args[0] === "exec" || args[0] === "x")) {
+    runner = "npm exec";
+    runnerArgs = args.slice(1);
+    style = "npm";
+  } else if (bin === "pnpm" && args[0] === "dlx") {
+    runner = "pnpm dlx";
+    runnerArgs = args.slice(1);
+    style = "npm";
+  } else if (bin === "yarn" && args[0] === "dlx") {
+    runner = "yarn dlx";
+    runnerArgs = args.slice(1);
+    style = "npm";
+  } else if (bin === "uvx") {
+    runner = "uvx";
+    runnerArgs = args;
+    style = "uv";
+  } else if (bin === "uv" && args[0] === "tool" && args[1] === "run") {
+    runner = "uv tool run";
+    runnerArgs = args.slice(2);
+    style = "uv";
+  } else {
+    return undefined;
+  }
+
+  let noInstall = false;
+  let hasCall = false;
+  const packages: string[] = [];
+  let positional: string | undefined;
+
+  for (let i = 0; i < runnerArgs.length; i++) {
+    const arg = runnerArgs[i] as string;
+    if (arg === "--") {
+      if (i + 1 < runnerArgs.length) positional = runnerArgs[i + 1];
+      break;
+    }
+    if (arg === "--no-install" || arg === "--offline") {
+      noInstall = true;
+      continue;
+    }
+    if (style === "npm") {
+      if (arg === "-p" || arg === "--package") {
+        const next = runnerArgs[i + 1];
+        if (next !== undefined) {
+          packages.push(next);
+          i++;
+        }
+        continue;
+      }
+      if (arg.startsWith("--package=")) {
+        packages.push(arg.slice("--package=".length));
+        continue;
+      }
+      if (arg === "-c" || arg === "--call") {
+        hasCall = true;
+        i++;
+        continue;
+      }
+      if (arg.startsWith("--call=")) {
+        hasCall = true;
+        continue;
+      }
+      if (NPM_RUNNER_VALUE_FLAGS.has(arg)) {
+        i++;
+        continue;
+      }
+      if (NPM_RUNNER_BOOL_FLAGS.has(arg) || arg.startsWith("-")) {
+        continue;
+      }
+    } else {
+      if (arg === "--from") {
+        const next = runnerArgs[i + 1];
+        if (next !== undefined) {
+          packages.push(next);
+          i++;
+        }
+        continue;
+      }
+      if (arg.startsWith("--from=")) {
+        packages.push(arg.slice("--from=".length));
+        continue;
+      }
+      if (UV_RUNNER_VALUE_FLAGS.has(arg)) {
+        i++;
+        continue;
+      }
+      if (arg.startsWith("-")) {
+        continue;
+      }
+    }
+    positional = arg;
+    break;
+  }
+
+  if (noInstall && packages.length === 0) return undefined;
+  if (packages.length === 0 && positional !== undefined && !(style === "npm" && hasCall)) {
+    packages.push(positional);
+  }
+  if (packages.length === 0) return undefined;
+
+  for (const spec of packages) {
+    if (!isPinnedPackageSpec(spec, style)) {
+      return `unpinned package runner "${runner} ${spec}"`;
+    }
+  }
+  return undefined;
+}
+
 const qaProfileSchema = z
   .object({
     /**
@@ -224,6 +410,23 @@ const qaProfileSchema = z
     for (const [name, identity] of Object.entries(profile.identities ?? {})) {
       if (url && identity.env) issue(`identity "${name}": an HTTP server takes headers, not env`);
       if (!url && identity.headers) issue(`identity "${name}": headers need target.url`);
+    }
+    const unpinnedTarget = findUnpinnedPackageRunner(profile.target.command, profile.target.args);
+    if (unpinnedTarget) {
+      issue(
+        `${unpinnedTarget} pulls fresh code on every launch and is not allowed in QA profiles; pin an exact version in a prebuilt image or invoke a local entrypoint`,
+      );
+    }
+    if (profile.prepare?.length) {
+      const unpinnedPrepare = findUnpinnedPackageRunner(
+        profile.prepare[0] as string,
+        profile.prepare.slice(1),
+      );
+      if (unpinnedPrepare) {
+        issue(
+          `${unpinnedPrepare} pulls fresh code on every launch and is not allowed in QA profiles; pin an exact version in a prebuilt image or invoke a local entrypoint`,
+        );
+      }
     }
   });
 export type QaProfile = z.infer<typeof qaProfileSchema>;

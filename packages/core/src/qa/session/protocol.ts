@@ -21,6 +21,7 @@ export type DriverRequest =
       op: "init";
       subject?: QaSubject;
       files: SnapshotFile[];
+      outsideDirs?: string[];
       prepare?: string[];
       target: QaProfile["target"];
       identities?: QaProfile["identities"];
@@ -28,6 +29,7 @@ export type DriverRequest =
       timeoutMs: number;
     }
   | { id: number; op: "workspace"; timeoutMs: number }
+  | { id: number; op: "outside"; timeoutMs: number }
   | { id: number; op: "list"; as?: string; timeoutMs: number }
   | {
       id: number;

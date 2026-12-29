@@ -11,12 +11,13 @@ export interface RedactionOptions {
 }
 
 export const REDACTED = "[REDACTED]";
+export const MIN_SECRET_LENGTH = 6;
 const DEFAULT_MAX_BYTES = 16 * 1024;
 
 const SENSITIVE_KEY =
   /authorization|api[-_]?key|secret|passw(or)?d|cookie|credential|private[-_]?key|(access|refresh|auth|session)[-_]?token|(^|[-_])token$/i;
 
-const SENSITIVE_VALUES = [
+export const SENSITIVE_VALUES = [
   /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi,
   /\bsk-[A-Za-z0-9_-]{16,}/g,
   /\bgh[pousr]_[A-Za-z0-9]{20,}/g,
@@ -35,7 +36,7 @@ export function redact(value: unknown, options: RedactionOptions = {}): unknown 
     ...SENSITIVE_VALUES,
     ...(options.patterns ?? []).map((source) => new RegExp(source, "g")),
   ];
-  const secrets = (options.secrets ?? []).filter((secret) => secret.length >= 6);
+  const secrets = (options.secrets ?? []).filter((secret) => secret.length >= MIN_SECRET_LENGTH);
 
   const text = (input: string) => {
     let output = input;

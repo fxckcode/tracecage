@@ -82,6 +82,24 @@ describe("runAgent output persistence", () => {
     await runAgent(config, claudeAdapter, { ...options, sink, docker });
     expect(events.join("")).toBe("key is [REDACTED]\n[REDACTED] tail");
   }, 60_000);
+
+  test("warns when a stdio MCP server uses an unpinned package runner", async () => {
+    const { config, options } = scenario();
+    config.mcp_servers = [
+      { name: "loose", transport: "stdio", command: "npx", args: ["-y", "some-mcp"] },
+      { name: "pinned", transport: "stdio", command: "npx", args: ["@scope/mcp@1.2.3"] },
+      { name: "local", transport: "stdio", command: "node", args: ["server.mjs"] },
+    ];
+    const warnings: string[] = [];
+    await runAgent(config, claudeAdapter, {
+      ...options,
+      docker: fakeDocker(),
+      onWarning: (message) => warnings.push(message),
+    });
+    const runnerWarnings = warnings.filter((w) => w.includes("unpinned package runner"));
+    expect(runnerWarnings).toHaveLength(1);
+    expect(runnerWarnings[0]).toContain("loose");
+  }, 60_000);
 });
 
 describe("buildAdapterImage and ensureImage", () => {
