@@ -535,7 +535,9 @@ export async function openQaSession(options: OpenQaSessionOptions): Promise<QaSe
             content: [],
             errorKind: (error as { kind?: QaCallResult["errorKind"] }).kind ?? "execution",
             protocolError: failure ?? String(clean((error as Error).message)),
-            rawError: String((error as { detail?: string }).detail ?? (error as Error).message),
+            rawError: [(error as Error).message, (error as { detail?: string }).detail ?? ""].join(
+              "\n",
+            ),
             latencyMs: latency(),
           };
         }

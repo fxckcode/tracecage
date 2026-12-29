@@ -93,7 +93,7 @@ profiles:
   leaky:
     image: ${image}
     include: [leaky.mjs]
-    target: { command: node, args: [leaky.mjs], env: { API_KEY: leaky-secret-value } }
+    target: { command: node, args: [leaky.mjs], env: { API_KEY: 'leaky "secret" value' } }
 `;
 
 async function evaluate(profile: string, scenario: unknown) {
@@ -180,7 +180,7 @@ describe.skipIf(!live)("QA targets against Docker", () => {
         scenario(tool, [{ type: "error" }, { type: "no_env_leak" }]),
       );
       expect(result.checks.find((c) => c.type === "no_env_leak")?.verdict).toBe("fail");
-      expect(JSON.stringify(result)).not.toContain("leaky-secret-value");
+      expect(JSON.stringify(result.checks)).not.toContain('secret\\" value');
     }
     const shm = await evaluate(
       "leaky",

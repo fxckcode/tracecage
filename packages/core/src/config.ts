@@ -176,6 +176,7 @@ const NPM_RUNNER_VALUE_FLAGS = new Set([
   "-F",
   "--filter",
   "--cwd",
+  "--loglevel",
 ]);
 const NPM_RUNNER_BOOL_FLAGS = new Set([
   "-n",
@@ -196,6 +197,10 @@ const UV_RUNNER_VALUE_FLAGS = new Set([
   "--index-url",
   "--extra-index-url",
   "--cache-dir",
+  "--default-index",
+  "--index",
+  "--directory",
+  "--project",
 ]);
 
 function isPinnedPackageSpec(spec: string, style: "npm" | "uv"): boolean {
@@ -233,18 +238,34 @@ const binName = (command: string) =>
 
 /** The command lines a launcher such as `cmd /c`, `sh -c` or `env` runs, if it is one. */
 function launched(bin: string, args: string[]): string[][] | undefined {
-  const words = (line: string) => line.trim().split(/\s+/).filter(Boolean);
+  const words = (line: string) =>
+    line
+      .trim()
+      .split(/\s+/)
+      .map((word) => word.replace(/^["']|["']$/g, ""))
+      .filter(Boolean);
+  /** Past assignments and words that only run what follows them. */
+  const command = (line: string[]) => {
+    const at = line.findIndex((w) => !/^(\w+=.*|exec|command|nohup)$/.test(w));
+    return at < 0 ? [] : line.slice(at);
+  };
   if (bin === "cmd") {
     const at = args.findIndex((a) => /^\/[ck]$/i.test(a));
     return at < 0 ? [] : [args.slice(at + 1).flatMap(words)];
   }
   if (["sh", "bash", "dash", "zsh"].includes(bin)) {
     const at = args.findIndex((a) => /^-[a-z]*c$/.test(a));
-    return at < 0 ? [] : (args[at + 1] ?? "").split(/&&|\|\||[;|\n]/).map(words);
+    return at < 0
+      ? []
+      : (args[at + 1] ?? "").split(/&&|\|\||[;|\n]/).map((line) => command(words(line)));
   }
   if (bin === "env") {
-    const at = args.findIndex((a) => !a.startsWith("-") && !a.includes("="));
-    return at < 0 ? [] : [args.slice(at)];
+    for (let i = 0; i < args.length; i++) {
+      const arg = args[i] as string;
+      if (/^(-u|-C|--unset|--chdir)$/.test(arg)) i++;
+      else if (!arg.startsWith("-") && !arg.includes("=")) return [args.slice(i)];
+    }
+    return [];
   }
   return undefined;
 }

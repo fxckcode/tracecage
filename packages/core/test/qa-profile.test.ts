@@ -216,6 +216,9 @@ test("package runners are found behind launchers and leading flags", () => {
     ["pnpm", "--silent", "dlx", "some-mcp"],
     ["sh", "-c", "cd app && npx some-mcp"],
     ["env", "A=1", "uvx", "some-mcp"],
+    ["env", "-u", "NAME", "npx", "some-mcp"],
+    ["sh", "-c", "FOO=1 exec npx some-mcp"],
+    ["npm", "--loglevel", "silent", "exec", "some-mcp"],
     ["uvx", "some-mcp@latest"],
   ] as [string, ...string[]][]) {
     expect(findUnpinnedPackageRunner(command, args)).toContain("some-mcp");
@@ -223,6 +226,8 @@ test("package runners are found behind launchers and leading flags", () => {
   for (const [command, ...args] of [
     ["cmd", "/c", "npx", "-y", "some-mcp@1.2.3"],
     ["uvx", "ruff@0.3.0"],
+    ["sh", "-c", "npx 'some-mcp@1.2.3'"],
+    ["uvx", "--default-index", "https://example.test/simple", "ruff==0.3.0"],
     ["uv", "tool", "run", "ruff@0.3.0"],
     ["npx", "--no-install", "tsc"],
     ["npx", "--no", "tsc"],

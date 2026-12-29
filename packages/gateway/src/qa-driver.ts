@@ -291,11 +291,21 @@ async function handle(request: DriverRequest): Promise<unknown> {
   }
 }
 
-/** Everything an error says, including the data the target attached to it. */
-function detailOf(error: Error): string {
+/** Enough to search, and small enough that the reply line stays under the host's limit. */
+const MAX_DETAIL_CHARS = 128 * 1024;
+
+/** Keys and strings as they are: serialized JSON would escape a quote or a newline in a secret. */
+function leaves(value: unknown, depth = 0): string[] {
+  if (depth > 32) return [];
+  if (value === null || typeof value !== "object") return [String(value)];
+  return Object.entries(value).flatMap(([key, child]) => [key, ...leaves(child, depth + 1)]);
+}
+
+/** The data a target attached to its error, if any; the message travels on its own. */
+function detailOf(error: Error): string | undefined {
   let data = error instanceof McpError ? error.data : undefined;
   if (data instanceof FromServer) data = data.data;
-  return data === undefined ? error.message : `${error.message}\n${JSON.stringify(data)}`;
+  return data === undefined ? undefined : leaves(data).join("\n").slice(0, MAX_DETAIL_CHARS);
 }
 
 const lines = createInterface({ input: process.stdin });

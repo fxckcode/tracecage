@@ -75,6 +75,7 @@ unredacted responses, repeats and protocol errors included, and reports only lea
 or generic labels (`"secret"`, `"credential_pattern"`), never the raw values. A value named in
 `vars` is searched however short it is, so naming one such as `true` can fail by coincidence.
 Encoded copies (base64 and the like) are not detected.
+`outside_writes` applies to direct sessions; for a skill or plugin subject it is `inconclusive`.
 
 The output is `structuredContent`, or else the text content parsed as JSON when possible.
 
