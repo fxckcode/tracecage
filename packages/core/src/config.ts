@@ -209,7 +209,8 @@ function isPinnedPackageSpec(spec: string, style: "npm" | "uv"): boolean {
   }
   if (style === "uv") {
     const eq = spec.indexOf("==");
-    if (eq <= 0) return false;
+    // uv also takes `name@1.2.3` as an exact pin; `name@latest` is not one.
+    if (eq <= 0) return /^[^@\s]+@\d+(\.\d+)*[0-9A-Za-z.+-]*$/.test(spec);
     const version = spec.slice(eq + 2).trim();
     return version.length > 0 && !version.includes("*") && UV_EXACT_VERSION.test(version);
   }
