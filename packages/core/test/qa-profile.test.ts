@@ -2,7 +2,12 @@ import { describe, expect, test } from "bun:test";
 import { linkSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadQaConfig, loadQaProfile, takeSnapshot } from "../src/index.js";
+import {
+  findUnpinnedPackageRunner,
+  loadQaConfig,
+  loadQaProfile,
+  takeSnapshot,
+} from "../src/index.js";
 
 function project(files: Record<string, string> = {}, include = "[server.mjs, src]") {
   const root = mkdtempSync(join(tmpdir(), "tracecage-qa-"));
@@ -143,4 +148,92 @@ test("a malformed target url is a config error, not a crash", () => {
     'version: 1\nprofiles:\n  a:\n    include: [x]\n    target: { command: node, url: "not a url" }\n',
   );
   expect(() => loadQaConfig(root)).toThrow("Invalid config");
+});
+
+describe("unpinned package runners", () => {
+  test.each([
+    ["npx pkg", "{ command: npx, args: [some-mcp] }"],
+    ["npx -y @scope/pkg", "{ command: npx, args: [-y, '@scope/pkg'] }"],
+    ["npx pkg@latest", "{ command: npx, args: ['some-mcp@latest'] }"],
+    ["npx pkg@^1.0.0", "{ command: npx, args: ['some-mcp@^1.0.0'] }"],
+    ["bunx", "{ command: bunx, args: [some-mcp] }"],
+    ["pnpx", "{ command: pnpx, args: [some-mcp] }"],
+    ["npm exec", "{ command: npm, args: [exec, some-mcp] }"],
+    ["pnpm dlx", "{ command: pnpm, args: [dlx, some-mcp] }"],
+    ["yarn dlx", "{ command: yarn, args: [dlx, some-mcp] }"],
+    ["uvx", "{ command: uvx, args: [mcp-server] }"],
+    ["uv tool run", "{ command: uv, args: [tool, run, mcp-server] }"],
+  ])("rejects unpinned %s in target", (_label, target) => {
+    const root = project({
+      "tracecage.qa.yaml": `version: 1
+profiles:
+  default:
+    include: [server.mjs]
+    target: ${target}
+`,
+    });
+    expect(() => loadQaProfile(root, "default")).toThrow("unpinned package runner");
+  });
+
+  test("rejects unpinned package runner in prepare", () => {
+    const root = project({
+      "tracecage.qa.yaml": `version: 1
+profiles:
+  default:
+    include: [server.mjs]
+    prepare: [npx, -y, typescript]
+    target: { command: node, args: [server.mjs] }
+`,
+    });
+    expect(() => loadQaProfile(root, "default")).toThrow("unpinned package runner");
+  });
+
+  test.each([
+    ["npx @scope/pkg@1.2.3", "{ command: npx, args: ['@scope/pkg@1.2.3'] }"],
+    ["npx pkg@0.6.2-beta.1", "{ command: npx, args: ['some-mcp@0.6.2-beta.1'] }"],
+    ["npx --no-install eslint", "{ command: npx, args: ['--no-install', eslint] }"],
+    ["npx ./local.mjs", "{ command: npx, args: ['./local.mjs'] }"],
+    ["uvx mcp-server==1.0.0", "{ command: uvx, args: ['mcp-server==1.0.0'] }"],
+    ["node server.mjs", "{ command: node, args: [server.mjs] }"],
+  ])("allows %s", (_label, target) => {
+    const root = project({
+      "tracecage.qa.yaml": `version: 1
+profiles:
+  default:
+    include: [server.mjs]
+    target: ${target}
+`,
+    });
+    expect(loadQaProfile(root, "default").include).toEqual(["server.mjs"]);
+  });
+});
+
+test("package runners are found behind launchers and leading flags", () => {
+  for (const [command, ...args] of [
+    ["bun", "x", "some-mcp"],
+    ["cmd", "/c", "npx", "some-mcp"],
+    ["npm", "--yes", "exec", "some-mcp"],
+    ["pnpm", "--silent", "dlx", "some-mcp"],
+    ["sh", "-c", "cd app && npx some-mcp"],
+    ["env", "A=1", "uvx", "some-mcp"],
+    ["env", "-u", "NAME", "npx", "some-mcp"],
+    ["sh", "-c", "FOO=1 exec npx some-mcp"],
+    ["npm", "--loglevel", "silent", "exec", "some-mcp"],
+    ["uvx", "some-mcp@latest"],
+  ] as [string, ...string[]][]) {
+    expect(findUnpinnedPackageRunner(command, args)).toContain("some-mcp");
+  }
+  for (const [command, ...args] of [
+    ["cmd", "/c", "npx", "-y", "some-mcp@1.2.3"],
+    ["uvx", "ruff@0.3.0"],
+    ["sh", "-c", "npx 'some-mcp@1.2.3'"],
+    ["uvx", "--default-index", "https://example.test/simple", "ruff==0.3.0"],
+    ["uv", "tool", "run", "ruff@0.3.0"],
+    ["npx", "--no-install", "tsc"],
+    ["npx", "--no", "tsc"],
+    ["sh", "-c", "node build.mjs"],
+    ["pnpm", "run", "dlx"],
+  ] as [string, ...string[]][]) {
+    expect(findUnpinnedPackageRunner(command, args)).toBeUndefined();
+  }
 });

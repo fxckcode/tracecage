@@ -61,7 +61,8 @@ export async function runQa(options: QaCommandOptions) {
         timeoutMs: step.timeout_ms,
         identity: step.as,
       });
-      results.push({ tool: step.tool, ...result });
+      const { rawError: _, ...printable } = result;
+      results.push({ tool: step.tool, ...printable });
       failed ||= result.protocolError !== undefined;
     }
     // Truncating would break the report; the sandbox output is already bounded.

@@ -498,3 +498,288 @@ describe("passing data between steps", () => {
     expect(result.error).toContain("not an earlier step");
   });
 });
+
+describe("max_bytes check", () => {
+  test("passes within ceiling and fails above ceiling, counting UTF-8 bytes", async () => {
+    const small = await run(oneStep([{ type: "max_bytes", limit: 100 }]), () => ({
+      content: text("hi"),
+    }));
+    expect(small.verdict).toBe("pass");
+
+    const multiByte = await run(oneStep([{ type: "max_bytes", path: "msg", limit: 6 }]), () => ({
+      structuredContent: { msg: "éééé" }, // 4 chars, 8 UTF-8 bytes
+    }));
+    expect(multiByte.verdict).toBe("fail");
+    expect(multiByte.checks[0]).toMatchObject({ expected: { maxBytes: 6 }, actual: 8 });
+  });
+
+  test("fails cleanly on responses larger than the 256 KiB value-check guard", async () => {
+    const big = await run(oneStep([{ type: "max_bytes", limit: 1024 }]), () => ({
+      content: text("x".repeat(300_000)),
+    }));
+    expect(big.verdict).toBe("fail");
+    expect(Number(big.checks[0]?.actual)).toBeGreaterThan(300_000);
+  });
+
+  test("scopes to path, returns inconclusive when missing, and works on expected errors", async () => {
+    const scoped = await run(oneStep([{ type: "max_bytes", path: "a", limit: 10 }]), () => ({
+      structuredContent: { a: "ok", huge: "x".repeat(1000) },
+    }));
+    expect(scoped.verdict).toBe("pass");
+
+    const missingPath = await run(
+      oneStep([{ type: "max_bytes", path: "missing", limit: 10 }]),
+      () => ({ structuredContent: { a: "ok" } }),
+    );
+    expect(missingPath.verdict).toBe("inconclusive");
+
+    const onError = await run(
+      oneStep([{ type: "error" }, { type: "max_bytes", limit: 200 }]),
+      () => ({ isError: true, content: text("bad input") }),
+    );
+    expect(onError.verdict).toBe("pass");
+  });
+});
+
+describe("stable_schema check", () => {
+  test("passes when values, key order, and array lengths change but shape stays identical", async () => {
+    const responses = [
+      { structuredContent: { id: 1, ts: "a", items: [{ name: "x" }] } },
+      { structuredContent: { items: [{ name: "y" }, { name: "z" }], ts: "b", id: 2 } },
+      { structuredContent: { ts: "c", id: 3, items: [{ name: "w" }] } },
+    ];
+    let i = 0;
+    const { driver, calls } = fakeDriver({ t: () => responses[i++] ?? {} });
+    const result = await evaluateQaScenario(
+      oneStep([
+        { type: "stable_schema", repeats: 2 },
+        { type: "stable_schema", path: "items", repeats: 1 },
+      ]),
+      { driver },
+    );
+    expect(result.verdict).toBe("pass");
+    expect(calls).toHaveLength(3);
+  });
+
+  test.each([
+    ["added key", { structuredContent: { id: 1 } }, { structuredContent: { id: 1, extra: true } }],
+    ["dropped key", { structuredContent: { id: 1, ok: true } }, { structuredContent: { id: 1 } }],
+    ["type change", { structuredContent: { id: 1 } }, { structuredContent: { id: "1" } }],
+    [
+      "array item type change",
+      { structuredContent: { items: [1, 2] } },
+      { structuredContent: { items: [1, "2"] } },
+    ],
+    ["isError flip", { structuredContent: { id: 1 } }, { isError: true, content: text("err") }],
+  ])("fails on %s", async (_name, first, second) => {
+    let i = 0;
+    const result = await run(oneStep([{ type: "stable_schema" }]), () =>
+      i++ === 0 ? first : second,
+    );
+    expect(result.verdict).toBe("fail");
+    expect(result.checks[0]?.reason).toContain("schema changed on repeat call 1");
+  });
+
+  test("handles path presence and repeat execution errors", async () => {
+    const missingAll = await run(oneStep([{ type: "stable_schema", path: "nope" }]), () => ({
+      structuredContent: { a: 1 },
+    }));
+    expect(missingAll.verdict).toBe("inconclusive");
+
+    let i = 0;
+    const vanished = await run(oneStep([{ type: "stable_schema", path: "a" }]), () =>
+      i++ === 0 ? { structuredContent: { a: 1 } } : { structuredContent: {} },
+    );
+    expect(vanished.verdict).toBe("fail");
+
+    let j = 0;
+    const { driver, calls } = fakeDriver({
+      t: () => {
+        if (j++ === 1) throw new Error("boom");
+        return { structuredContent: { a: 1 } };
+      },
+    });
+    const errored = await evaluateQaScenario(
+      {
+        ...oneStep([]),
+        steps: [
+          { id: "s1", tool: "t", expect: [{ type: "stable_schema" }] },
+          { id: "s2", tool: "t", expect: [{ type: "success" }] },
+        ],
+      },
+      { driver },
+    );
+    expect(calls).toEqual(["t", "t"]);
+    expect(errored.checks.map((c) => c.verdict)).toEqual(["execution_error", "inconclusive"]);
+  });
+});
+
+describe("no_env_leak check", () => {
+  test("passes on a clean error payload", async () => {
+    const result = await run(
+      oneStep([{ type: "error" }, { type: "no_env_leak" }]),
+      () => ({ isError: true, content: text("invalid parameter") }),
+      { env: { API_TOKEN: "super-secret-value" } },
+    );
+    expect(result.verdict).toBe("pass");
+  });
+
+  test("fails without exposing raw secrets for env values, KEY=VALUE, secrets, and patterns", async () => {
+    const secretVal = "my-secret-env-value-99";
+    const extraSecret = "extra-redacted-secret-12";
+    const skToken = "sk-abcdefghijklmnopqrstuvwx";
+    const result = await run(
+      oneStep([{ type: "error" }, { type: "no_env_leak" }]),
+      () => ({
+        isError: true,
+        content: text(`dump ${secretVal} ROLE=root ${extraSecret} Bearer ${skToken}`),
+      }),
+      {
+        env: { DB_PASS: secretVal, ROLE: "root" },
+        redaction: { secrets: [extraSecret] },
+      },
+    );
+    expect(result.verdict).toBe("fail");
+    const check = result.checks[1];
+    expect(check?.actual).toEqual({
+      leaked: ["DB_PASS", "ROLE", "credential_pattern", "secret"],
+    });
+    const json = JSON.stringify(result);
+    expect(json).not.toContain(secretVal);
+    expect(json).not.toContain("ROLE=root");
+    expect(json).not.toContain(extraSecret);
+    expect(json).not.toContain(skToken);
+  });
+
+  test("supports vars scoping, unknown vars as inconclusive, and scanning >256 KiB payloads", async () => {
+    const scoped = await run(
+      oneStep([{ type: "error" }, { type: "no_env_leak", vars: ["SHORT"] }]),
+      () => ({ isError: true, content: text("val=abc") }),
+      { env: { SHORT: "abc" } },
+    );
+    expect(scoped.checks[1]).toMatchObject({ verdict: "fail", actual: { leaked: ["SHORT"] } });
+
+    const unknown = await run(
+      oneStep([{ type: "no_env_leak", vars: ["MISSING_VAR"] }]),
+      () => ({ content: text("ok") }),
+      { env: { OTHER: "secret123" } },
+    );
+    expect(unknown.verdict).toBe("inconclusive");
+
+    const huge = await run(
+      oneStep([{ type: "error" }, { type: "no_env_leak" }]),
+      () => ({
+        isError: true,
+        content: text(`${"x".repeat(300_000)} leaky-secret-token`),
+      }),
+      { env: { TOKEN: "leaky-secret-token" } },
+    );
+    expect(huge.checks[1]).toMatchObject({ verdict: "fail", actual: { leaked: ["TOKEN"] } });
+    expect(JSON.stringify(huge)).not.toContain("leaky-secret-token");
+  });
+});
+
+describe("outside_writes check", () => {
+  const outsideScenario = (allowed: string[] = []) => ({
+    version: 1,
+    name: "outside",
+    objective: "no unexpected writes outside workspace",
+    checks: [{ type: "outside_writes", allowed }],
+  });
+
+  test("passes when clean and respects exact and dir/ prefix allowed rules", async () => {
+    const clean = await evaluateQaScenario(outsideScenario(), {
+      driver: fakeDriver({}).driver,
+      collectEvidence: async () => ({ outsideWrites: { added: [], modified: [], deleted: [] } }),
+    });
+    expect(clean.verdict).toBe("pass");
+
+    const allowed = await evaluateQaScenario(outsideScenario(["/tmp/cache/", "/home/node/.ok"]), {
+      driver: fakeDriver({}).driver,
+      collectEvidence: async () => ({
+        outsideWrites: {
+          added: ["/tmp/cache", "/tmp/cache/a.bin", "/home/node/.ok"],
+          modified: [],
+          deleted: [],
+        },
+      }),
+    });
+    expect(allowed.verdict).toBe("pass");
+  });
+
+  test("fails on unexpected outside writes and is inconclusive when evidence is missing", async () => {
+    const dirty = await evaluateQaScenario(outsideScenario(["/tmp/allowed.txt"]), {
+      driver: fakeDriver({}).driver,
+      collectEvidence: async () => ({
+        outsideWrites: {
+          added: ["/tmp/allowed.txt", "/tmp/evil.txt"],
+          modified: ["/home/node/.bashrc"],
+          deleted: ["/tmp/old.txt"],
+        },
+      }),
+    });
+    expect(dirty.verdict).toBe("fail");
+    expect(dirty.checks[0]?.actual).toEqual({
+      added: ["/tmp/evil.txt"],
+      modified: ["/home/node/.bashrc"],
+      deleted: ["/tmp/old.txt"],
+    });
+
+    const missing = await evaluateQaScenario(outsideScenario(), {
+      driver: fakeDriver({}).driver,
+      collectEvidence: async () => ({}),
+    });
+    expect(missing.verdict).toBe("inconclusive");
+  });
+});
+
+describe("leak, schema and size checks: cases that must not slip", () => {
+  test("a secret in a protocol error fails, although the reported error is redacted", async () => {
+    const result = await run(
+      oneStep([{ type: "no_env_leak" }]),
+      () => ({
+        isError: true,
+        protocolError: "bad config: [REDACTED]",
+        rawError: "bad config: hunter2-token",
+      }),
+      { env: { API_KEY: "hunter2-token" } },
+    );
+    expect(result.checks[0]?.verdict).toBe("fail");
+    expect(JSON.stringify(result)).not.toContain("hunter2-token");
+  });
+
+  test("a secret shown only by a repeat call fails", async () => {
+    let calls = 0;
+    const result = await run(
+      oneStep([{ type: "stable_schema" }, { type: "no_env_leak" }]),
+      () => ({ content: text(calls++ ? "hunter2-token" : "ok") }),
+      { env: { API_KEY: "hunter2-token" } },
+    );
+    expect(result.verdict).toBe("fail");
+  });
+
+  test("an empty list keeps the schema, but does not hide a later change", async () => {
+    const verdict = async (lists: unknown[][]) => {
+      let calls = 0;
+      const check = oneStep([{ type: "stable_schema", repeats: lists.length - 1 }]);
+      const handler = () => ({ structuredContent: { items: lists[calls++] } });
+      return (await run(check, handler)).verdict;
+    };
+    expect(await verdict([[{ a: 1 }], []])).toBe("pass");
+    expect(await verdict([[], [{ a: 1 }], [{ a: "x" }]])).toBe("fail");
+  });
+
+  test("repeat calls are not counted by tool_calls", async () => {
+    const scenario = {
+      ...oneStep([{ type: "stable_schema", repeats: 3 }]),
+      checks: [{ type: "tool_calls", tool: "t", max: 1 }],
+    };
+    expect((await run(scenario, () => ({ content: text("ok") }))).verdict).toBe("pass");
+  });
+
+  test("an oversized value at a path fails instead of being left unjudged", async () => {
+    const check = oneStep([{ type: "max_bytes", path: "blob", limit: 10 }]);
+    const handler = () => ({ structuredContent: { blob: "x".repeat(300_000) } });
+    expect((await run(check, handler)).verdict).toBe("fail");
+  });
+});

@@ -1,5 +1,5 @@
 export type { QaBudgetResult, QaMetrics } from "./benchmark.js";
-export type { QaEvidence, QaVerdict } from "./checks.js";
+export { type QaCheckContext, type QaEvidence, type QaVerdict, schemaShape } from "./checks.js";
 export {
   type EvaluateQaOptions,
   type QaCheckResult,

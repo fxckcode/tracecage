@@ -89,6 +89,35 @@ test("the preview names the steps that send unvalidated input", async () => {
     unvalidatedSteps: ["bad"],
   });
 });
+test("the preview counts stable_schema repeats toward max_calls", async () => {
+  const controller = new Controller(scope(project()));
+  const repeated = {
+    ...scenario,
+    steps: [
+      { id: "s1", tool: "get", expect: [{ type: "stable_schema", repeats: 2 }] },
+      {
+        id: "s2",
+        tool: "version",
+        expect: [
+          { type: "stable_schema", repeats: 3 },
+          { type: "stable_schema", repeats: 1 },
+        ],
+      },
+    ],
+  };
+  expect(await controller.invoke("qa_plan", { scenario: repeated })).toMatchObject({ calls: 7 });
+  const overBudget = {
+    ...scenario,
+    steps: Array.from({ length: 6 }, (_, i) => ({
+      id: `s${i}`,
+      tool: "get",
+      expect: [{ type: "stable_schema", repeats: 8 }],
+    })),
+  };
+  await expect(controller.invoke("qa_plan", { scenario: overBudget })).rejects.toThrow(
+    "budget_exceeded",
+  );
+});
 async function connect(env: ReturnType<typeof project>) {
   const client = new Client({ name: "controller", version: "1" });
   await client.connect(

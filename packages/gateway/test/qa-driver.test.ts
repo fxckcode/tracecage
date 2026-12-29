@@ -1,7 +1,15 @@
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, resolve, sep } from "node:path";
 
 // The driver runs here on the host against a harmless scripted target in a temp directory.
 const driver = resolve(import.meta.dir, "../src/qa-driver.ts");
@@ -36,7 +44,7 @@ afterEach(async () => {
   for (const dir of temps.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-async function start() {
+async function start(outsideDirs?: string[]) {
   const cwd = mkdtempSync(join(tmpdir(), "tc-driver-"));
   temps.push(cwd);
   writeFileSync(join(cwd, "target.mjs"), target);
@@ -65,6 +73,7 @@ async function start() {
   await request({
     op: "init",
     files: [],
+    outsideDirs,
     target: { command: process.execPath, args: ["target.mjs"], env: {} },
     redaction: { keys: [], patterns: [] },
   });
@@ -82,4 +91,37 @@ test("only an invalid-params error sent by the server counts as json_rpc", async
   expect(leaked.kind).toBeUndefined();
   const rejected = await request({ op: "call", name: "strict", args: { value: 12 } });
   expect(rejected).toMatchObject({ ok: false, kind: "json_rpc" });
+  expect(await request({ op: "outside" })).toMatchObject({ ok: true, result: null });
+}, 20000);
+
+test("tracks added, modified, and deleted entries outside cwd when outsideDirs is set", async () => {
+  const outside = mkdtempSync(join(tmpdir(), "tc-outside-"));
+  temps.push(outside);
+  const toPosix = (p: string) => p.split(sep).join("/");
+  writeFileSync(join(outside, "untouched.txt"), "stay");
+  writeFileSync(join(outside, "edit.txt"), "before");
+  writeFileSync(join(outside, "gone.txt"), "bye");
+
+  const { request } = await start([outside]);
+  writeFileSync(join(outside, "new.txt"), "hi");
+  mkdirSync(join(outside, "empty-dir"));
+  symlinkSync(join(outside, "untouched.txt"), join(outside, "link"));
+  writeFileSync(join(outside, "edit.txt"), "after");
+  unlinkSync(join(outside, "gone.txt"));
+
+  const diff = await request({ op: "outside" });
+  expect(diff.ok).toBe(true);
+  expect({
+    added: [...diff.result.added].sort(),
+    modified: [...diff.result.modified].sort(),
+    deleted: [...diff.result.deleted].sort(),
+  }).toEqual({
+    added: [
+      toPosix(join(outside, "empty-dir")),
+      toPosix(join(outside, "link")),
+      toPosix(join(outside, "new.txt")),
+    ].sort(),
+    modified: [toPosix(join(outside, "edit.txt"))],
+    deleted: [toPosix(join(outside, "gone.txt"))],
+  });
 }, 20000);

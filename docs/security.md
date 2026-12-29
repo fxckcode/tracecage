@@ -64,8 +64,19 @@ redaction:
 - The host only reads the files named in the profile's `include`, once, and refuses paths outside
   the root, links, special files and oversize inputs. Nothing from the project runs on the host.
 - The container has no network, mounts, volumes, published ports or host environment. Its root
-  filesystem is read-only; writable paths are in memory. Memory, CPU, processes, lifetime, call
-  count, argument size and output are bounded. The only channel is the attached stdin and stdout.
+  filesystem is read-only; writable paths (`/workspace`, `/tmp`, `/home/node`, `/dev/shm`, `/dev/mqueue`) are in memory.
+  Memory, CPU, processes, lifetime, call count, argument size and output are bounded. The only
+  channel is the attached stdin and stdout. Helper containers used to seed and diff agent
+  workspaces also drop all capabilities with `no-new-privileges`, adding only the minimal file
+  capabilities needed (`CHOWN`, `FOWNER`, `DAC_OVERRIDE` for seeding; `DAC_OVERRIDE` for diffing).
+- Direct QA profiles reject unpinned package runners (`npx`, `bunx`, `bun x`, `pnpx`, `npm exec`,
+  `pnpm dlx`, `yarn dlx`, `uvx`, `uv tool run`, also behind `cmd /c`, `sh -c` or `env`) in `target`
+  and `prepare`. Pin an exact version, or pass `--no-install` to run a tool already in `include` or
+  the image. `tracecage run` only warns, and its agent network is `open` unless `network.mode` says
+  otherwise. The detection reads the command line, not the scripts it starts.
+- Scenarios can assert no unexpected writes outside `/workspace` (`outside_writes`) and no env var
+  or credential leaks in responses and error payloads (`no_env_leak`, which reports only variable
+  names or labels).
 - The only values sent in are the snapshot and the profile's `target.env`. Do not put real
   credentials there.
 - A session is removed when it closes. If the host process dies, the sandbox stops when its input

@@ -61,8 +61,21 @@ Step checks (`expect`):
 | `{ "type": "not_equals", "path"?, "value" }` | The output, or the value at the dot path, is not `value` |
 | `{ "type": "not_contains", "path"?, "value" }` | `value` is nowhere in the response (text, structured content and keys), or at the dot path |
 | `{ "type": "count", "path"?, "equals"?, "min"?, "max"? }` | The list has that many items; at least one limit is required |
+| `{ "type": "max_bytes", "path"?, "limit" }` | The UTF-8 byte size of the response (`content` and `structuredContent`), or the value at the dot path, is at most `limit` |
+| `{ "type": "stable_schema", "path"?, "repeats"? }` | Repeating the identical call `repeats` times (default `1`, max `10`) keeps the same structural JSON shape (keys, types, and `isError` / `structuredContent` presence) |
+| `{ "type": "no_env_leak", "vars"? }` | The response (including error payloads) does not contain configured env var values, `redaction.secrets`, or built-in credential patterns; `vars` checks those specific variable names |
 
 A negative check on a path that does not exist is `inconclusive`, never a pass.
+
+`max_bytes` is checked before the 256 KiB output guard, so an oversized response or value `fail`s
+instead of turning `inconclusive`; `limit` is at most 1 MiB, because a larger response ends the
+session. `stable_schema` repeat calls count toward the profile's `max_calls` limit but not toward
+`tool_calls`, and an empty list matches a list of any item shape. `no_env_leak` inspects the
+unredacted responses, repeats and protocol errors included, and reports only leaked variable names
+or generic labels (`"secret"`, `"credential_pattern"`), never the raw values. A value named in
+`vars` is searched however short it is, so naming one such as `true` can fail by coincidence.
+Encoded copies (base64 and the like) are not detected.
+`outside_writes` applies to direct sessions; for a skill or plugin subject it is `inconclusive`.
 
 The output is `structuredContent`, or else the text content parsed as JSON when possible.
 
@@ -72,12 +85,13 @@ Scenario checks (`checks`):
 | --- | --- |
 | `{ "type": "tool_calls", "tool", "min"?, "max"? }` | The call count is in range. `min` defaults to 1, or 0 when `max` is 0 |
 | `{ "type": "workspace", "added"?, "modified"?, "deleted"? }` | Exactly those paths changed. An omitted list means none |
-
+| `{ "type": "outside_writes", "allowed"? }` | Nothing unexpected changed outside the disposable workspace (QA sessions monitor `/tmp`, `/home/node`, `/dev/shm` and `/dev/mqueue`, comparing the start and end state). `allowed` permits exact paths or `dir/` prefixes |
 | `{ "type": "tools", "present"?, "absent"?, "only"? }` | `tools/list` has all of `present`, none of `absent`, and exactly `only` |
 
 Workspace checks use the `WorkspaceDiff` that the caller returns from `collectEvidence`, which
-runs once after the steps. The same callback can return `toolCalls` observed elsewhere, for
-example from an agent run; without them, the calls made by the steps are counted.
+runs once after the steps. The same callback can return `outsideWrites` and `toolCalls` observed
+elsewhere, for example from an agent run; without `toolCalls`, the calls made by the steps are
+counted.
 
 ## Passing data between steps
 

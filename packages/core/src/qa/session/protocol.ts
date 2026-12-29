@@ -21,6 +21,7 @@ export type DriverRequest =
       op: "init";
       subject?: QaSubject;
       files: SnapshotFile[];
+      outsideDirs?: string[];
       prepare?: string[];
       target: QaProfile["target"];
       identities?: QaProfile["identities"];
@@ -28,6 +29,7 @@ export type DriverRequest =
       timeoutMs: number;
     }
   | { id: number; op: "workspace"; timeoutMs: number }
+  | { id: number; op: "outside"; timeoutMs: number }
   | { id: number; op: "list"; as?: string; timeoutMs: number }
   | {
       id: number;
@@ -42,7 +44,7 @@ export type DriverRequest =
 
 export type DriverMessage =
   | { id: number; ok: true; result?: unknown }
-  | { id: number; ok: false; error: string; kind?: "json_rpc" | "invalid_args" }
+  | { id: number; ok: false; error: string; detail?: string; kind?: "json_rpc" | "invalid_args" }
   /** A recorded MCP exchange. */
   | { event: unknown }
   /** The target went away; no further operation can succeed. */

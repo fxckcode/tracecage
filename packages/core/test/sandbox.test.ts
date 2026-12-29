@@ -69,6 +69,32 @@ describe("runSandbox", () => {
     expect(calls.some((c) => c.startsWith("rm -f"))).toBe(true);
     expect(calls).toContain("volume rm -f tracecage-base-t1 tracecage-work-t1");
   });
+
+  test("hardens seed and differ helper containers", async () => {
+    const calls: string[][] = [];
+    const docker: Docker = async (args) => {
+      calls.push([...args]);
+      if (args[0] === "run") {
+        return { exitCode: 0, stdout: "\n---tracecage-patch---\n", stderr: "" };
+      }
+      return { exitCode: 0, stdout: "", stderr: "" };
+    };
+    await runSandbox(spec, docker);
+    const seed = calls.find((args) => args[0] === "create" && args.includes("tracecage-seed-t1"));
+    const differ = calls.find((args) => args[0] === "run" && args.includes("tracecage-diff-t1"));
+    for (const helper of [seed, differ]) {
+      expect(helper).toBeDefined();
+      expect(helper).toContain("--network");
+      expect(helper).toContain("none");
+      expect(helper).toContain("--cap-drop");
+      expect(helper).toContain("ALL");
+      expect(helper).toContain("no-new-privileges");
+    }
+    expect(seed).toContain("CHOWN");
+    expect(seed).toContain("FOWNER");
+    expect(seed).toContain("DAC_OVERRIDE");
+    expect(differ).toContain("DAC_OVERRIDE");
+  });
 });
 
 const live = process.env.TRACECAGE_DOCKER_TESTS === "1";
